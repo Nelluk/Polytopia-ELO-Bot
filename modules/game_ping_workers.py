@@ -745,8 +745,8 @@ def _audit_message(
         f'{request.requester.description} committed a game ping notification '
         f'request{target} using '
         f'`{request.invoked_with}`; scope={request.scope}; '
-        f'games={game.game_id}; attachments={attachment_details}; '
-        f'message={safe_text}'
+        f'games={game.game_id}; message={safe_text}; '
+        f'attachments={attachment_details}'
     )
 
 

@@ -336,7 +336,7 @@ class GamePingWorkerTests(unittest.TestCase):
                 message = write.call_args.kwargs['message']
                 for attachment in attachments:
                     self.assertIn(f'{attachment.filename}: {attachment.url}', message)
-                self.assertIn('message=Screenshot attached', message)
+                self.assertIn('message=Screenshot attached; attachments=', message)
                 self.assertEqual(database.commits, 1)
 
     def test_dtos_are_frozen_and_candidate_load_closes_worker_connection(self):

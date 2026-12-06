@@ -9,6 +9,9 @@ from modules import exceptions, game_log_workers, utilities
 
 
 MAX_SEARCH_LENGTH = 400
+PREFIX_PAGE_SIZE = 5
+EMBED_FIELD_LIMIT = 1_024
+EMBED_TITLE_LIMIT = 256
 
 
 def _permission(member, checker) -> bool:
@@ -125,6 +128,17 @@ def filter_summary(key: game_log_workers.GameLogKey) -> str:
     return f'**Required terms:** {include}\n**Excluded term:** {exclude}'
 
 
+def discord_text_length(value: str) -> int:
+    return len(value.encode('utf-16-le')) // 2
+
+
+def clip_log_text(value: str, limit: int) -> str:
+    encoded = value.encode('utf-16-le')
+    if len(encoded) <= limit * 2:
+        return value
+    return encoded[:(limit - 1) * 2].decode('utf-16-le', errors='ignore') + '…'
+
+
 async def run_prefix(ctx, search_term: str | None):
     """Retained prefix adapter over the shared bounded worker."""
 
@@ -144,7 +158,7 @@ async def run_prefix(ctx, search_term: str | None):
         (
             f'`{row.timestamp}`'
             + (f' · guild `{row.guild_id}`' if key.scope == 'global' else ''),
-            row.message[:500],
+            clip_log_text(row.message, EMBED_FIELD_LIMIT),
         )
         for row in snapshot.rows
     ]
@@ -153,11 +167,11 @@ async def run_prefix(ctx, search_term: str | None):
     return await utilities.paginate(
         ctx.bot,
         ctx,
-        title=title,
+        title=clip_log_text(title, EMBED_TITLE_LIMIT),
         message_list=rows,
         page_start=0,
-        page_end=10,
-        page_size=10,
+        page_end=PREFIX_PAGE_SIZE,
+        page_size=PREFIX_PAGE_SIZE,
     )
 
 

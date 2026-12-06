@@ -8,6 +8,7 @@ from modules import components_v2, game_logs, game_log_workers
 
 
 PAGE_SIZE = 10
+MAX_PAGE_TEXT_LENGTH = 4_000
 
 
 class GameLogSearchModal(discord.ui.Modal, title='Search audit logs'):
@@ -102,7 +103,7 @@ class GameLogsWorkspace(components_v2.CachedRequesterLayoutView):
 
     @property
     def page_count(self) -> int:
-        return components_v2.page_count(self.result.rows, PAGE_SIZE)
+        return self._page_count
 
     def _scope_options(self):
         options = []
@@ -142,14 +143,30 @@ class GameLogsWorkspace(components_v2.CachedRequesterLayoutView):
         self.rebuild()
         await interaction.edit_original_response(view=self)
 
+    def _entry_pages(self, text_budget: int) -> list[list[str]]:
+        pages: list[list[str]] = [[]]
+        page_length = 0
+        for row in self.result.rows:
+            guild = (
+                f' · guild `{row.guild_id}`'
+                if self.result.key.scope == 'global' else ''
+            )
+            clipped = '\n-# Entry text was truncated in this view.' if row.message_truncated else ''
+            entry = game_logs.clip_log_text(
+                f'**`{row.timestamp}`**{guild}\n'
+                f'{game_logs.safe_log_text(row.message)}{clipped}',
+                text_budget,
+            )
+            entry_length = game_logs.discord_text_length(entry)
+            if len(pages[-1]) == PAGE_SIZE or page_length + entry_length > text_budget:
+                pages.append([])
+                page_length = 0
+            pages[-1].append(entry)
+            page_length += entry_length
+        return pages
+
     def rebuild(self) -> None:
         self.clear_items()
-        self.page_index = min(self.page_index, self.page_count - 1)
-        rows, start, end = components_v2.page_slice(
-            self.result.rows,
-            self.page_index,
-            PAGE_SIZE,
-        )
         scope_label = {
             'game': f'Game {self.result.key.game_id}',
             'guild': 'This server',
@@ -160,28 +177,34 @@ class GameLogsWorkspace(components_v2.CachedRequesterLayoutView):
             f' · first {game_log_workers.MAX_LOG_ROWS} shown'
             if self.result.truncated else ''
         )
+        title = '# 📜 Game audit logs'
+        summary = (
+            f'**Scope:** {scope_label}\n'
+            f'{game_logs.filter_summary(self.result.key)}\n'
+            f'**Results:** {count}{truncation} · showing '
+        )
+        footer = (
+            '-# Results are public; controls belong to the requester and '
+            'expire after five minutes. Protected entries are never shown.'
+        )
+        # Reserve room for the widest possible result range.
+        overhead = game_logs.discord_text_length(f'{title}{summary}{count}–{count}{footer}')
+        pages = self._entry_pages(MAX_PAGE_TEXT_LENGTH - overhead)
+        self._page_count = len(pages)
+        self.page_index = max(0, min(self.page_index, self.page_count - 1))
+        page = pages[self.page_index]
+        offset = sum(len(previous_page) for previous_page in pages[:self.page_index])
+        start = offset + 1 if page else 0
+        end = offset + len(page)
         components = [
-            discord.ui.TextDisplay('# 📜 Game audit logs'),
-            discord.ui.TextDisplay(
-                f'**Scope:** {scope_label}\n'
-                f'{game_logs.filter_summary(self.result.key)}\n'
-                f'**Results:** {count}{truncation} · showing {start}–{end}'
-            ),
+            discord.ui.TextDisplay(title),
+            discord.ui.TextDisplay(f'{summary}{start}–{end}'),
             discord.ui.Separator(spacing=discord.SeparatorSpacing.small),
         ]
-        if not rows:
-            components.append(discord.ui.TextDisplay('*No audit entries match this view.*'))
+        if page:
+            components.extend(discord.ui.TextDisplay(entry) for entry in page)
         else:
-            for row in rows:
-                guild = (
-                    f' · guild `{row.guild_id}`'
-                    if self.result.key.scope == 'global' else ''
-                )
-                clipped = '\n-# Entry text was truncated in this view.' if row.message_truncated else ''
-                components.append(discord.ui.TextDisplay(
-                    f'**`{row.timestamp}`**{guild}\n'
-                    f'{game_logs.safe_log_text(row.message)}{clipped}'
-                ))
+            components.append(discord.ui.TextDisplay('*No audit entries match this view.*'))
 
         scope_options = self._scope_options()
         if len(scope_options) > 1:
@@ -229,10 +252,7 @@ class GameLogsWorkspace(components_v2.CachedRequesterLayoutView):
         components.extend([
             discord.ui.ActionRow(search, reset),
             discord.ui.ActionRow(previous, page, next_page),
-            discord.ui.TextDisplay(
-                '-# Results are public; controls belong to the requester and '
-                'expire after five minutes. Protected entries are never shown.'
-            ),
+            discord.ui.TextDisplay(footer),
         ])
         self.add_item(discord.ui.Container(
             *components,

@@ -1,7 +1,7 @@
 """Focused offline coverage for P4.4 permission-aware game logs."""
 
 import asyncio
-from dataclasses import FrozenInstanceError
+from dataclasses import FrozenInstanceError, replace
 import datetime
 from types import SimpleNamespace
 import time
@@ -231,12 +231,43 @@ class GameLogWorkspaceTests(unittest.IsolatedAsyncioTestCase):
     async def test_paging_is_snapshot_only(self):
         loader = mock.AsyncMock()
         view = self.make_view(loader=loader)
+        self.assertEqual(view.page_count, 3)
         interaction = SimpleNamespace(
             response=SimpleNamespace(edit_message=mock.AsyncMock()),
         )
         await view.show_next(interaction)
         self.assertEqual(view.page_index, 1)
         loader.assert_not_awaited()
+
+    async def test_long_entries_fit_the_rendered_page_budget_in_order(self):
+        search_key = key(scope='global', include=('🔔' * 79,) * 5, exclude='🔕' * 80)
+        initial = snapshot(search_key, count=10)
+        initial = replace(initial, rows=tuple(
+            replace(row, message=row.message + '📎' * (1_450 if index == 0 else 520))
+            for index, row in enumerate(initial.rows)
+        ))
+        view = self.make_view(initial=initial, owner=True)
+        interaction = SimpleNamespace(
+            response=SimpleNamespace(edit_message=mock.AsyncMock()),
+        )
+        self.assertGreater(view.page_count, 1)
+        timestamps = []
+        for page_index in range(view.page_count):
+            texts = [
+                item.content for item in view.walk_children()
+                if isinstance(item, discord.ui.TextDisplay)
+            ]
+            first = len(timestamps) + 1
+            entries = texts[2:-1]
+            self.assertTrue(entries)
+            timestamps.extend(entry.splitlines()[0] for entry in entries)
+            self.assertIn(f'showing {first}–{len(timestamps)}', texts[1])
+            self.assertLessEqual(sum(len(text.encode('utf-16-le')) // 2 for text in texts), 4_000)
+            if page_index + 1 < view.page_count:
+                await view.show_next(interaction)
+        self.assertEqual(timestamps, [
+            f'**`{row.timestamp}`** · guild `{row.guild_id}`' for row in initial.rows
+        ])
 
     async def test_staff_scope_change_loads_once_and_then_uses_cache(self):
         initial = snapshot(key(scope='game', game_id=321), count=1)
@@ -372,13 +403,28 @@ class GameLogPrefixTests(unittest.IsolatedAsyncioTestCase):
             bot=object(),
         )
         loaded = snapshot(key(scope='game', game_id=321), count=2)
+        first_attachment = 'one.png: https://cdn.discordapp.com/attachments/1/2/one.png?hm='
+        second_attachment = 'two.png: https://cdn.discordapp.com/attachments/1/3/two.png?hm='
+        old_ping = (
+            f'__321__ - ping; attachments={first_attachment}{"a" * 250}, '
+            f'{second_attachment}{"b" * 250}; message=The turn was skipped.'
+        )
+        loaded = replace(loaded, rows=(
+            replace(loaded.rows[0], message=old_ping),
+            replace(loaded.rows[1], message='x' * 1_500, message_truncated=True),
+        ))
         with mock.patch.object(service.settings, 'is_staff', return_value=False), \
                 mock.patch.object(service.settings, 'owner_id', 99), \
                 mock.patch.object(workers, 'run_game_log_read', return_value=loaded) as reader, \
                 mock.patch.object(service.utilities, 'paginate', new=mock.AsyncMock()) as paginate:
             await service.run_prefix(context, '321')
         self.assertEqual(reader.await_args.args[0].key, key(scope='game', game_id=321))
-        self.assertEqual(len(paginate.await_args.kwargs['message_list']), 2)
+        options = paginate.await_args.kwargs
+        self.assertEqual(options['page_end'], 5)
+        self.assertEqual(options['page_size'], 5)
+        self.assertEqual([message for _, message in options['message_list']], [
+            old_ping, 'x' * 1_023 + '…',
+        ])
 
 
 if __name__ == '__main__':
