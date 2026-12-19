@@ -244,7 +244,7 @@ class SlashTaxonomyRegistrationTests(unittest.TestCase):
             {command.name for command in league_group.commands},
             {
                 'tokens', 'guide', 'mark-active', 'join-novas', 'season',
-                'free-agents', 'roster', 'maintenance', 'badge',
+                'tiergrid', 'free-agents', 'roster', 'maintenance', 'badge',
             },
         )
         self.assertEqual(
