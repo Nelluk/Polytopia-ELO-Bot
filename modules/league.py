@@ -28,6 +28,7 @@ import modules.league_tokens_workers as league_tokens_workers
 import modules.league_season as league_season
 import modules.league_season_views as league_season_views
 import modules.league_season_workers as league_season_workers
+import modules.league_reports as league_reports
 import modules.league_free_agents as league_free_agents
 import modules.league_free_agent_reactions as league_free_agent_reactions
 import modules.league_free_agents_views as league_free_agents_views
@@ -1151,6 +1152,28 @@ class league(commands.Cog):
                 'League season output could not be completed.', ephemeral=True
             )
 
+    @league_group.command(
+        name='tiergrid',
+        description='Show a head-to-head results heatmap for one tier in one season.',
+    )
+    @discord.app_commands.choices(tier=[
+        discord.app_commands.Choice(name=str(name), value=str(number))
+        for number, name in settings.league_tiers
+    ])
+    @discord.app_commands.describe(season='Season number.', tier='League tier.')
+    async def league_tiergrid_slash(
+        self,
+        interaction: discord.Interaction,
+        season: discord.app_commands.Range[int, 1, None],
+        tier: discord.app_commands.Choice[str],
+    ):
+        await league_reports.run_slash(
+            interaction,
+            lambda: league_reports.tiergrid_report(
+                season, tier.value, interaction.guild.id
+            ),
+        )
+
     @commands.command()
     @settings.on_polychampions()
     async def imalive(self, ctx, *, member: discord.Member = None):
@@ -1684,6 +1707,24 @@ class league(commands.Cog):
                 content=league_season.legacy_text(result),
             )
 
+
+    @commands.command(usage='season tier')
+    @settings.in_bot_channel()
+    async def tiergrid(self, ctx, season: int, *, tier: str):
+        """
+        Head-to-head results heatmap for one tier in one season.
+
+        Each cell is the row team's wins over the column team out of
+        completed games between them.
+
+        **Examples**
+        `[p]tiergrid 23 plat`
+        """
+
+        await league_reports.run_prefix(
+            ctx,
+            lambda: league_reports.tiergrid_report(season, tier, ctx.guild.id),
+        )
 
     @commands.command(aliases=['joinnovas'])
     async def novas(self, ctx, *, arg=None):
