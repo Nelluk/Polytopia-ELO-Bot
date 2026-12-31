@@ -171,6 +171,10 @@ class House(BaseModel):  # An affiliation of Teams (probably only used for PolyC
         return house
 
 
+# ELO and other workers can load the same row before either commits.
+# On rating and game-history models, save only assigned fields so a stale
+# snapshot cannot overwrite unrelated changes. Reassign mutable fields
+# (e.g. badges) after editing them so Peewee tracks the change.
 class Team(BaseModel):
     """A persistent named organization owned by one guild."""
 
@@ -188,6 +192,7 @@ class Team(BaseModel):
     league_tier = SmallIntegerField(default=None, null=True)
 
     class Meta:
+        only_save_dirty = True
         indexes = ((('name', 'guild_id'), True),)   # Trailing comma is required
         # http://docs.peewee-orm.com/en/3.6.0/peewee/models.html#multi-column-indexes
 
@@ -375,6 +380,9 @@ class DiscordMember(BaseModel):
     date_polychamps_invite_sent = DateField(default=None, null=True)
     trophies = BinaryJSONField(null=True, default=None)
     boost_level = SmallIntegerField(default=None, null=True)
+
+    class Meta:
+        only_save_dirty = True
 
     def effective_timezone_offset_minutes(self) -> int | None:
         """Return canonical minutes, with the bounded legacy fallback."""
@@ -1167,6 +1175,7 @@ class Player(BaseModel):
         return 0, 0
 
     class Meta:
+        only_save_dirty = True
         indexes = ((('discord_member', 'guild_id'), True),)   # Trailing comma is required
 
 
@@ -1218,6 +1227,9 @@ class Game(BaseModel):
     league_season = SmallIntegerField(default=None, null=True)
     league_playoff = BooleanField(default=False)
     map_type = TextField(null=False, default='')
+
+    class Meta:
+        only_save_dirty = True
 
     def as_json(self, include_users: bool = False) -> Dict[str, Any]:
         """Get the game as a dict for returning from the API."""
@@ -3091,6 +3103,9 @@ class Squad(BaseModel):
     guild_id = BitField(unique=False, null=False)
     name = TextField(null=False, default='')
 
+    class Meta:
+        only_save_dirty = True
+
     def upsert(player_list, guild_id: int):
 
         squads = Squad.get_matching_squad(player_list)
@@ -3279,6 +3294,9 @@ class GameSide(BaseModel):
     position = SmallIntegerField(null=False, unique=False, default=1)
     win_confirmed = BooleanField(default=False)
     team_chan_external_server = BitField(unique=False, null=True, default=None)
+
+    class Meta:
+        only_save_dirty = True
 
     def as_json(self) -> tuple[list[Player], Dict[str, Any]]:
         """Get the game side as a dict for returning from the API.
@@ -3521,6 +3539,9 @@ class Lineup(BaseModel):
     elo_after_game_global_alltime = SmallIntegerField(default=None, null=True)
     elo_after_game_moonrise = SmallIntegerField(default=None, null=True)
     elo_after_game_global_moonrise = SmallIntegerField(default=None, null=True)
+
+    class Meta:
+        only_save_dirty = True
 
     def as_json(self) -> Dict[str, Any]:
         """Get the game member as a dict for returning from the API."""
