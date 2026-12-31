@@ -129,6 +129,17 @@ def _load_game(
     return game
 
 
+def _reopen_game(game):
+    """Give corrections a fresh window even when the original start is old."""
+    grace = datetime.date.today() + datetime.timedelta(days=7)
+    game.cleanup_deferred_until = max(game.cleanup_deferred_until or grace, grace)
+    game.completed_ts = None
+    game.is_confirmed = False
+    game.is_completed = False
+    game.winner = None
+    game.save()
+
+
 def unwin_game(
     game_id: int,
     guild_id: int,
@@ -168,11 +179,7 @@ def unwin_game(
                     timestamp = game.completed_ts
                     ranked = game.is_ranked
                     game.reverse_elo_changes()
-                    game.completed_ts = None
-                    game.is_confirmed = False
-                    game.is_completed = False
-                    game.winner = None
-                    game.save()
+                    _reopen_game(game)
                     if ranked:
                         models.Game.recalculate_elo_since(timestamp=timestamp)
                         message = (
@@ -192,10 +199,7 @@ def unwin_game(
                         previously_confirmed=True,
                     )
                 else:
-                    game.completed_ts = None
-                    game.is_completed = False
-                    game.winner = None
-                    game.save()
+                    _reopen_game(game)
                     committed_result = UnwinResult(
                         game_id=game.id,
                         message=(
@@ -236,10 +240,7 @@ def unwin_game(
                         ),
                     )
                     game.confirmations_reset()
-                    game.completed_ts = None
-                    game.is_completed = False
-                    game.winner = None
-                    game.save()
+                    _reopen_game(game)
                     committed_result = UnwinResult(
                         game_id=game.id,
                         message=(

@@ -266,6 +266,7 @@ class FakeGame:
         self.is_completed = True
         self.is_confirmed = True
         self.is_ranked = ranked
+        self.cleanup_deferred_until = None
         self.completed_ts = 'original timestamp'
         self.winner = object()
         self.reversed_count = 0
@@ -546,6 +547,24 @@ class EloWorkerTests(unittest.TestCase):
         self.assertEqual(database.rollbacks, 0)
         self.assertFalse(game.is_completed)
         self.assertIsNone(game.winner)
+
+        self.assertEqual(
+            game.cleanup_deferred_until, datetime.date.today() + datetime.timedelta(days=7)
+        )
+
+    def test_unconfirmed_reopen_keeps_longer_protection(self):
+        game = FakeGame(ranked=False)
+        game.is_confirmed = False
+        deadline = datetime.date.today() + datetime.timedelta(days=20)
+        game.cleanup_deferred_until = deadline
+        logs = []
+        models = fake_models(game, FakeDatabase(game, logs), logs)
+        with mock.patch.object(self.workers, 'models', models), mock.patch.object(
+            self.workers.game_result_publication_workers, 'build_unwin_publication_snapshot'
+        ):
+            self.workers.unwin_game(42, 100, 200, 'Staff', True)
+        self.assertEqual(game.cleanup_deferred_until, deadline)
+        self.assertFalse(game.is_completed)
 
     def test_database_failure_rolls_back_entire_unwin(self):
         game = FakeGame(ranked=True)
