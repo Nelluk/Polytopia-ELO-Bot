@@ -271,6 +271,8 @@ class CorrectionApplicationTests(unittest.IsolatedAsyncioTestCase):
                 side_effect=game_workers.GameUnstartSnapshotError(committed)
             ),
         ), mock.patch.object(
+            administration.channel_deletion_guard, 'validate', return_value=True,
+        ), mock.patch.object(
             administration.channels,
             'delete_game_channel',
             new=mock.AsyncMock(return_value=True),

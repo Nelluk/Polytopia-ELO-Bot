@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import datetime
 import logging
 
+from modules import channel_deletion_guard, exceptions, utilities
 from modules import channels, completed_game_channel_purge_workers as workers
 
 
@@ -33,6 +34,30 @@ class _TargetOutcome:
 
 
 async def _purge_target(*, plan, target, target_guild):
+    try:
+        utilities.lock_game(plan.game_id)
+    except exceptions.RecordLocked:
+        return _TargetOutcome(failed=1)
+    try:
+        try:
+            valid = await channel_deletion_guard.validate(
+                game_id=plan.game_id, guild_id=plan.guild_id,
+                side_id=target.record_id if target.kind == workers.SIDE_TARGET else None,
+                channel_id=target.channel_id, target_guild_id=target.guild_id,
+                completed_ts=plan.completed_ts,
+            )
+        except Exception:
+            logger.exception('Could not recheck game %s channel %s', plan.game_id, target.channel_id)
+            return _TargetOutcome(failed=1)
+        if not valid:
+            logger.info('Skipping changed game %s channel %s', plan.game_id, target.channel_id)
+            return _TargetOutcome(failed=1)
+        return await _delete_and_reconcile(plan, target, target_guild)
+    finally:
+        utilities.unlock_game(plan.game_id)
+
+
+async def _delete_and_reconcile(plan, target, target_guild):
     try:
         deleted = await channels.delete_game_channel(
             target_guild,
@@ -97,21 +122,6 @@ async def _purge_target(*, plan, target, target_guild):
     return _TargetOutcome(deleted=1, reconciled=1)
 
 
-async def _drain_target(task):
-    cancellation = None
-    while not task.done():
-        try:
-            await asyncio.shield(task)
-        except asyncio.CancelledError as exc:
-            cancellation = exc
-        except Exception:
-            break
-    result = task.result()
-    if cancellation is not None:
-        raise cancellation
-    return result
-
-
 async def purge_completed_game_channels(*, bot, as_of=None):
     """Delete and reconcile one bounded cycle of completed-game channels."""
 
@@ -167,11 +177,11 @@ async def purge_completed_game_channels(*, bot, as_of=None):
                     target.channel_id,
                 )
                 continue
-            outcome = await _drain_target(asyncio.create_task(_purge_target(
+            outcome = await channel_deletion_guard.finish_deletion(_purge_target(
                 plan=plan,
                 target=target,
                 target_guild=target_guild,
-            )))
+            ))
             deleted_targets += outcome.deleted
             reconciled_targets += outcome.reconciled
             failed_targets += outcome.failed

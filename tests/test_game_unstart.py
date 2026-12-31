@@ -542,6 +542,8 @@ class GameUnstartCommandTests(unittest.IsolatedAsyncioTestCase):
             'run_game_unstart',
             side_effect=run_unstart,
         ), mock.patch.object(
+            administration.channel_deletion_guard, 'validate', return_value=True,
+        ), mock.patch.object(
             administration.channels,
             'delete_game_channel',
             side_effect=delete_channel,

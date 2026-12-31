@@ -32,6 +32,7 @@ from modules import team_image as team_image_service
 from modules import team_image_workers
 from modules import team_show as team_show_service
 from modules import team_show_workers
+from modules import channel_deletion_guard
 from modules import incomplete_game_purge
 from modules import operator_tribe as operator_tribe_service
 from modules import operator_tribe_workers
@@ -992,7 +993,14 @@ class administration(commands.Cog):
                     )
                     warnings.append('the game announcement was not updated')
 
-            deleted_targets = []
+            async def delete_and_reconcile(target_guild, target):
+                if not await channels.delete_game_channel(target_guild, target.channel_id):
+                    return False
+                cleared = await game_workers.run_deleted_channel_reconciliation(
+                    game_id, guild.id, (target,),
+                )
+                return cleared == 1
+
             for target in result.channel_targets:
                 target_guild = discord.utils.get(
                     self.bot.guilds,
@@ -1005,32 +1013,24 @@ class administration(commands.Cog):
                         result.game_id,
                         target.channel_id,
                     )
+                    warnings.append(f'channel {target.channel_id} needs reconciliation')
                     continue
-                if await channels.delete_game_channel(
-                    target_guild,
-                    target.channel_id,
-                ):
-                    deleted_targets.append(target)
-
-            if deleted_targets:
                 try:
-                    await game_workers.run_deleted_channel_reconciliation(
-                        result.game_id,
-                        guild.id,
-                        tuple(deleted_targets),
+                    valid = await channel_deletion_guard.validate(
+                        game_id=game_id, guild_id=guild.id, side_id=target.gameside_id,
+                        channel_id=target.channel_id, target_guild_id=target.guild_id,
+                        completed_ts=None,
                     )
-                except peewee.PeeweeException:
+                    if valid and await channel_deletion_guard.finish_deletion(
+                        delete_and_reconcile(target_guild, target)
+                    ):
+                        continue
+                except Exception:
                     logger.exception(
-                        'Could not reconcile deleted channels for unstarted '
-                        'game %s',
-                        result.game_id,
+                        'Unstart cleanup failed for game %s channel %s',
+                        game_id, target.channel_id,
                     )
-                    warnings.append(
-                        'deleted channel references need reconciliation'
-                    )
-
-            if len(deleted_targets) != len(result.channel_targets):
-                warnings.append('one or more game channels were not deleted')
+                warnings.append(f'channel {target.channel_id} needs reconciliation')
 
             message = (
                 f'Game {result.game_id} is now an open game and no longer in '

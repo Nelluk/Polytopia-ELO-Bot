@@ -647,6 +647,11 @@ class StartExecutorTests(unittest.IsolatedAsyncioTestCase):
 
 
 class StartAdapterTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.enterContext(mock.patch.object(
+            games.settings, "bot", SimpleNamespace(locked_game_records=set(), guilds=())
+        ))
+
     async def test_native_start_denies_configured_id_and_banned_role(self):
         command = next(
             command
@@ -767,7 +772,7 @@ class StartAdapterTests(unittest.IsolatedAsyncioTestCase):
         with mock.patch.object(
             games.settings, "guild_setting", return_value="$"
         ), mock.patch.object(
-            games.settings, "bot", SimpleNamespace(guilds=())
+            games.settings, "bot", SimpleNamespace(guilds=(), locked_game_records=set())
         ), mock.patch.object(
             games.game_start, "publish_start_result", new=mock.AsyncMock()
         ):
@@ -834,19 +839,19 @@ class StartAdapterTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(command.aliases, ["startgame"])
         self.assertEqual(command.usage, "game_id Name of Poly Game")
-        with mock.patch.object(
-            matchmaking.game_start,
-            "publish_start_result",
-            new=mock.AsyncMock(),
-        ), mock.patch.object(
-            matchmaking.settings, "bot", SimpleNamespace(guilds=())
-        ):
-            await command.callback(
-                cog,
-                ctx,
-                "#322",
-                name="Fields of Fire",
-            )
+        locked = matchmaking.settings.bot.locked_game_records
+        locked.add(322)
+        await command.callback(cog, ctx, "#322", name="Fields of Fire")
+        cog.execute_start.assert_not_awaited()
+        self.assertEqual(locked, {322})
+        locked.clear()
+
+        async def publish(*args, **kwargs):
+            self.assertEqual(locked, {322})
+
+        with mock.patch.object(matchmaking.game_start, "publish_start_result", side_effect=publish):
+            await command.callback(cog, ctx, "#322", name="Fields of Fire")
+        self.assertFalse(locked)
 
         cog.execute_start.assert_awaited_once_with(
             game_id=322,

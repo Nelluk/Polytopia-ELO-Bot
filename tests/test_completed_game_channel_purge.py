@@ -331,6 +331,27 @@ class CompletedPurgeWorkerTests(unittest.IsolatedAsyncioTestCase):
 
 
 class CompletedPurgeServiceTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.bot = SimpleNamespace(locked_game_records=set())
+        self.enterContext(mock.patch.object(service.utilities.settings, 'bot', self.bot))
+        self.validate = self.enterContext(mock.patch.object(
+            service.channel_deletion_guard, 'validate', return_value=True,
+        ))
+
+    async def test_changed_or_busy_game_never_deletes(self):
+        self.validate.return_value = False
+        with mock.patch.object(service.channels, 'delete_game_channel') as delete:
+            for busy in (False, True):
+                if busy:
+                    self.bot.locked_game_records.add(77)
+                outcome = await service._purge_target(
+                    plan=plan(), target=target(), target_guild=SimpleNamespace(id=10),
+                )
+                self.assertEqual(outcome.failed, 1)
+                self.assertEqual(77 in self.bot.locked_game_records, busy)
+            delete.assert_not_awaited()
+        self.validate.assert_awaited_once()
+
     async def test_delete_precedes_exact_reconciliation(self):
         events = []
         guild = SimpleNamespace(id=10)
@@ -491,6 +512,7 @@ class CompletedPurgeServiceTests(unittest.IsolatedAsyncioTestCase):
                 bot=bot, as_of=NOW,
             ))
             await started.wait()
+            self.assertEqual(self.bot.locked_game_records, {77})
             task.cancel()
             await asyncio.sleep(0.01)
             self.assertFalse(task.done())
@@ -499,6 +521,8 @@ class CompletedPurgeServiceTests(unittest.IsolatedAsyncioTestCase):
                 await task
 
         self.assertEqual(events, ['delete', 'reconcile'])
+
+        self.assertFalse(self.bot.locked_game_records)
 
     async def test_later_scheduled_cycle_runs_after_failure(self):
         cog = SimpleNamespace(bot=object())

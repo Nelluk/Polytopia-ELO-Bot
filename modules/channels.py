@@ -213,6 +213,10 @@ async def delete_game_channel(guild, channel_id: int):
         logger.warning(f'Could not retrieve channel with id {channel_id}: {e}')
         return False
 
+    if chan.guild.id != guild.id:
+        logger.warning('Skipping channel %s outside expected guild %s', channel_id, guild.id)
+        return False
+
     if 'ARCHIVE' in chan.name.upper() or (chan.category and 'ARCHIVE' in chan.category.name.upper()) or chan.permissions_for(guild.me).manage_channels is False:
         logger.info(f'Skipping deletion for channel {chan.name} - appears to be archived by name or category name, or has manage_channel denied to me.')
         return False

@@ -124,13 +124,14 @@ async def _finalize(target, *, detail: str):
     )
 
 
-async def reconcile_started_broadcast(*, bot, target):
+async def reconcile_started_broadcast(*, bot, target, locked_game_id=None):
     """Reconcile one exact target while excluding concurrent game mutation."""
 
     lock_acquired = False
     try:
-        utilities.lock_game(target.game_id)
-        lock_acquired = True
+        if locked_game_id != target.game_id:
+            utilities.lock_game(target.game_id)
+            lock_acquired = True
     except exceptions.RecordLocked:
         return BroadcastReconciliationOutcome(
             target=target,
@@ -193,12 +194,14 @@ async def reconcile_started_broadcast(*, bot, target):
             utilities.unlock_game(target.game_id)
 
 
-async def reconcile_started_broadcasts(*, bot, targets):
+async def reconcile_started_broadcasts(*, bot, targets, locked_game_id=None):
     outcomes = []
     for target in tuple(targets):
         try:
             outcomes.append(
-                await reconcile_started_broadcast(bot=bot, target=target)
+                await reconcile_started_broadcast(
+                    bot=bot, target=target, locked_game_id=locked_game_id,
+                )
             )
         except Exception as exc:
             logger.exception(

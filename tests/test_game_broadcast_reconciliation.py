@@ -211,7 +211,7 @@ class BroadcastServiceTests(unittest.IsolatedAsyncioTestCase):
     def prepared(self):
         return workers.BroadcastTargetState(workers.READY, self.target)
 
-    async def reconcile(self, *, finalize_status=workers.FINALIZED):
+    async def reconcile(self, *, finalize_status=workers.FINALIZED, locked_game_id=None):
         with mock.patch.object(
             service.game_broadcast_workers,
             'run_prepare_started_broadcast',
@@ -226,9 +226,17 @@ class BroadcastServiceTests(unittest.IsolatedAsyncioTestCase):
         ) as finalize:
             outcome = await service.reconcile_started_broadcast(
                 bot=self.bot,
+                locked_game_id=locked_game_id,
                 target=self.target,
             )
         return outcome, finalize
+
+    async def test_start_publication_retains_outer_lock(self):
+        outcome, finalize = await self.reconcile(locked_game_id=self.target.game_id)
+        self.assertEqual(outcome.status, service.RECONCILED)
+        finalize.assert_awaited_once()
+        service.utilities.lock_game.assert_not_called()
+        service.utilities.unlock_game.assert_not_called()
 
     async def test_success_updates_then_finalizes(self):
         outcome, finalize = await self.reconcile()

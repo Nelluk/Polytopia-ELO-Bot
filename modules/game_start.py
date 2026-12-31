@@ -237,6 +237,7 @@ async def publish_start_result(
             outcomes = await game_broadcasts.reconcile_started_broadcasts(
                 bot=settings.bot,
                 targets=result.broadcast_targets,
+                locked_game_id=result.game_id,
             )
             retained = tuple(
                 outcome

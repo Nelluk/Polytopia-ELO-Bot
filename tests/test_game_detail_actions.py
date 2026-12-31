@@ -1369,6 +1369,7 @@ class PendingGameCardAdapterTests(unittest.IsolatedAsyncioTestCase):
         cog._publish_native_join_result = mock.AsyncMock()
         cog._publish_native_leave_result = mock.AsyncMock()
         with (
+            mock.patch.object(games.settings, 'bot', SimpleNamespace(locked_game_records=set())),
             mock.patch.object(
                 games.game_start,
                 'publish_start_result',

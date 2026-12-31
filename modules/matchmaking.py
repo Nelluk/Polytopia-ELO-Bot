@@ -1575,33 +1575,40 @@ class matchmaking(commands.Cog):
             return await ctx.send(f'Invalid Game ID "**{raw_game_id}**".')
 
         try:
-            result = await self.execute_start(
-                game_id=parsed_game_id,
-                guild=ctx.guild,
-                requester=ctx.author,
-                name=name,
-                prefix=ctx.prefix,
-                invoked_with=ctx.invoked_with,
-            )
-        except game_start_workers.GameStartValidationError as exc:
+            utilities.lock_game(parsed_game_id)
+        except exceptions.RecordLocked as exc:
             return await ctx.send(str(exc))
-        except (peewee.PeeweeException, exceptions.CheckFailedError) as exc:
-            logger.exception('Error starting game %s', parsed_game_id)
-            return await ctx.send(f'Error starting game: {exc}')
-        except Exception:
-            logger.exception('Unexpected error starting game %s', parsed_game_id)
-            return await ctx.send(
-                'Error starting game. No Discord announcements, channels, or '
-                'other post-commit effects were attempted.'
-            )
+        try:
+            try:
+                result = await self.execute_start(
+                    game_id=parsed_game_id,
+                    guild=ctx.guild,
+                    requester=ctx.author,
+                    name=name,
+                    prefix=ctx.prefix,
+                    invoked_with=ctx.invoked_with,
+                )
+            except game_start_workers.GameStartValidationError as exc:
+                return await ctx.send(str(exc))
+            except (peewee.PeeweeException, exceptions.CheckFailedError) as exc:
+                logger.exception('Error starting game %s', parsed_game_id)
+                return await ctx.send(f'Error starting game: {exc}')
+            except Exception:
+                logger.exception('Unexpected error starting game %s', parsed_game_id)
+                return await ctx.send(
+                    'Error starting game. No Discord announcements, channels, or '
+                    'other post-commit effects were attempted.'
+                )
 
-        await game_start.publish_start_result(
-            result,
-            output_context=ctx,
-            guild=ctx.guild,
-            prefix=ctx.prefix,
-            bot_guilds=settings.bot.guilds,
-        )
+            await game_start.publish_start_result(
+                result,
+                output_context=ctx,
+                guild=ctx.guild,
+                prefix=ctx.prefix,
+                bot_guilds=settings.bot.guilds,
+            )
+        finally:
+            utilities.unlock_game(parsed_game_id)
 
     async def task_dm_game_creators(self):
         await settings.wait_until_guild_configuration_ready(self.bot)

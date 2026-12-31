@@ -2199,48 +2199,56 @@ class polygames(commands.Cog):
             )
             return False
         try:
-            result = await matchmaking_cog.execute_start(
-                game_id=game_id,
-                guild=guild,
-                requester=interaction.user,
-                name=name,
-                prefix=prefix,
-                invoked_with='/game show Start',
-            )
-        except game_start_workers.GameStartValidationError as exc:
+            utilities.lock_game(game_id)
+        except exceptions.RecordLocked as exc:
             await interaction.followup.send(str(exc), ephemeral=True)
             return False
-        except peewee.PeeweeException:
-            logger.exception('Database failure in pending-card start %s', game_id)
-            await interaction.followup.send(
-                'The game could not be started because the database operation '
-                'failed. No public Discord effects were made.',
-                ephemeral=True,
-            )
-            return False
-        except exceptions.CheckFailedError as exc:
-            await interaction.followup.send(str(exc), ephemeral=True)
-            return False
-        except Exception:
-            logger.exception('Unexpected failure in pending-card start %s', game_id)
-            await interaction.followup.send(
-                'The game could not be started. No public Discord effects were '
-                'made.',
-                ephemeral=True,
-            )
-            return False
+        try:
+            try:
+                result = await matchmaking_cog.execute_start(
+                    game_id=game_id,
+                    guild=guild,
+                    requester=interaction.user,
+                    name=name,
+                    prefix=prefix,
+                    invoked_with='/game show Start',
+                )
+            except game_start_workers.GameStartValidationError as exc:
+                await interaction.followup.send(str(exc), ephemeral=True)
+                return False
+            except peewee.PeeweeException:
+                logger.exception('Database failure in pending-card start %s', game_id)
+                await interaction.followup.send(
+                    'The game could not be started because the database operation '
+                    'failed. No public Discord effects were made.',
+                    ephemeral=True,
+                )
+                return False
+            except exceptions.CheckFailedError as exc:
+                await interaction.followup.send(str(exc), ephemeral=True)
+                return False
+            except Exception:
+                logger.exception('Unexpected failure in pending-card start %s', game_id)
+                await interaction.followup.send(
+                    'The game could not be started. No public Discord effects were '
+                    'made.',
+                    ephemeral=True,
+                )
+                return False
 
-        await game_start.publish_start_result(
-            result,
-            output_context=game_start.native_output_context(
-                interaction,
+            await game_start.publish_start_result(
+                result,
+                output_context=game_start.native_output_context(
+                    interaction,
+                    prefix=prefix,
+                ),
+                guild=guild,
                 prefix=prefix,
-            ),
-            guild=guild,
-            prefix=prefix,
-            bot_guilds=getattr(settings.bot, 'guilds', ()),
-            presentation='slash',
-        )
+                bot_guilds=getattr(settings.bot, 'guilds', ()),
+                presentation='slash',
+            )
+        finally:
+            utilities.unlock_game(game_id)
         return True
 
     def _pending_game_card_view(
@@ -3574,48 +3582,55 @@ class polygames(commands.Cog):
                 ephemeral=True,
             )
         try:
-            result = await matchmaking_cog.execute_start(
-                game_id=game_id,
-                guild=interaction.guild,
-                requester=interaction.user,
-                name=name,
-                prefix=prefix,
-                invoked_with='/game start',
-            )
-        except game_start_workers.GameStartValidationError as exc:
-            return await interaction.followup.send(
-                str(exc),
-                ephemeral=True,
-            )
-        except peewee.PeeweeException:
-            logger.exception('Database failure in native start %s', game_id)
-            return await interaction.followup.send(
-                'The game could not be started because the database operation '
-                'failed. No public Discord effects were made.',
-                ephemeral=True,
-            )
-        except exceptions.CheckFailedError as exc:
-            logger.exception('Start validation failure in native %s', game_id)
+            utilities.lock_game(game_id)
+        except exceptions.RecordLocked as exc:
             return await interaction.followup.send(str(exc), ephemeral=True)
-        except Exception:
-            logger.exception('Unexpected failure in native start %s', game_id)
-            return await interaction.followup.send(
-                'The game could not be started. No public Discord effects were '
-                'made.',
-                ephemeral=True,
-            )
+        try:
+            try:
+                result = await matchmaking_cog.execute_start(
+                    game_id=game_id,
+                    guild=interaction.guild,
+                    requester=interaction.user,
+                    name=name,
+                    prefix=prefix,
+                    invoked_with='/game start',
+                )
+            except game_start_workers.GameStartValidationError as exc:
+                return await interaction.followup.send(
+                    str(exc),
+                    ephemeral=True,
+                )
+            except peewee.PeeweeException:
+                logger.exception('Database failure in native start %s', game_id)
+                return await interaction.followup.send(
+                    'The game could not be started because the database operation '
+                    'failed. No public Discord effects were made.',
+                    ephemeral=True,
+                )
+            except exceptions.CheckFailedError as exc:
+                logger.exception('Start validation failure in native %s', game_id)
+                return await interaction.followup.send(str(exc), ephemeral=True)
+            except Exception:
+                logger.exception('Unexpected failure in native start %s', game_id)
+                return await interaction.followup.send(
+                    'The game could not be started. No public Discord effects were '
+                    'made.',
+                    ephemeral=True,
+                )
 
-        await game_start.publish_start_result(
-            result,
-            output_context=game_start.native_output_context(
-                interaction,
+            await game_start.publish_start_result(
+                result,
+                output_context=game_start.native_output_context(
+                    interaction,
+                    prefix=prefix,
+                ),
+                guild=interaction.guild,
                 prefix=prefix,
-            ),
-            guild=interaction.guild,
-            prefix=prefix,
-            bot_guilds=settings.bot.guilds,
-            presentation='slash',
-        )
+                bot_guilds=settings.bot.guilds,
+                presentation='slash',
+            )
+        finally:
+            utilities.unlock_game(game_id)
 
     @game_group.command(
         name='open',
