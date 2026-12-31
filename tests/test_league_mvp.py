@@ -91,7 +91,9 @@ class LeaderboardTests(unittest.TestCase):
                     self.insert('squadmember', player_id=member, squad_id=side)
                     self.insert(
                         'lineup', game_id=game, gameside_id=side,
-                        player_id=member, elo_after_game_moonrise=elo,
+                        player_id=member,
+                        # Elo is only stored once a game has a result.
+                        elo_after_game_moonrise=None if result == 'open' else elo,
                     )
             if result != 'open':
                 self.db.execute_sql(
@@ -139,6 +141,41 @@ class LeaderboardTests(unittest.TestCase):
         _, players = mvp.load_mvp(GUILD, 'silver')
         row = next(p for p in players if p['player_id'] == 1)
         self.assertEqual(mvp._round(row['team_elo']), 1051)
+
+    def test_elo_tie_breaks_stay_within_their_tier(self):
+        self.game([1], tier=3, opp=900, mate=1000)
+        self.game([1], tier=1, opp=1200, mate=1400)
+        _, players = mvp.load_mvp(GUILD, 'silver')
+        row = next(p for p in players if p['player_id'] == 1)
+        self.assertEqual((row['opponent_elo'], row['team_elo']), (900, 1000))
+
+    def test_only_unfinished_games_are_listed_without_elo(self):
+        self.game([1, 1, 1], result='open')
+        self.game([2, 2, 2], result='win')
+        self.game([2, 2, 2], result='loss')  # same margin as player 1
+        self.assertEqual(self.ranked('silver', (1, 2)), [2, 1])
+        _, players = mvp.load_mvp(GUILD, 'silver')
+        row = next(p for p in players if p['player_id'] == 1)
+        self.assertEqual((row['incomplete'], row['opponent_elo']), (3, None))
+        self.assertTrue(
+            mvp.message('silver', 5, [row]).split('```')[1].rstrip()
+            .endswith('-     -')
+        )
+
+    def test_an_earlier_game_without_a_squad_still_ends_rookie_status(self):
+        game = self.insert(
+            'game', guild_id=GUILD, league_season=4, league_tier=3,
+            winner_id=None, is_completed=1,
+        )
+        side = self.insert(
+            'gameside', game_id=game, sidename='p1', squad_id=None,
+        )
+        self.insert(
+            'lineup', game_id=game, gameside_id=side, player_id=1,
+            elo_after_game_moonrise=1000,
+        )
+        self.game([1, 2], season=5)
+        self.assertEqual(self.ranked('rookie', (1, 2)), [2])
 
     def test_rookies_have_no_earlier_season_and_span_tiers(self):
         self.game([1], season=4)
@@ -236,6 +273,20 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
 
     def test_command_is_registered(self):
         self.assertEqual(league.league.mvp.name, 'mvp')
+
+    def test_command_is_limited_to_mods(self):
+        ctx = types.SimpleNamespace(author=object())
+        checks = [
+            check for check in league.league.mvp.checks
+            if check.__qualname__.startswith('is_mod_check.')
+        ]
+        self.assertEqual(len(checks), 1)
+        for allowed in (True, False):
+            with mock.patch.object(
+                league.settings, 'is_mod', return_value=allowed
+            ) as is_mod:
+                self.assertEqual(checks[0](ctx), allowed)
+            is_mod.assert_called_once_with(ctx.author)
 
 
 if __name__ == '__main__':

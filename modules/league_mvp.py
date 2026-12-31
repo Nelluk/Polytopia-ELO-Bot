@@ -94,7 +94,7 @@ def _record_rows(guild_id: int, season: int) -> list[dict]:
 
 
 def _average_elos(guild_id: int, season: int, *, opponents: bool) -> dict:
-    """Map (player, team) to the average teammate or opponent Elo.
+    """Map (player, team, tier) to the average teammate or opponent Elo.
 
     Elo is averaged within each game first, then across the games.
     """
@@ -116,6 +116,7 @@ def _average_elos(guild_id: int, season: int, *, opponents: bool) -> dict:
         mine.select(
             mine.player.alias('player_id'),
             team.alias('team'),
+            game.league_tier.alias('tier'),
             fn.SUM(other.elo_after_game_moonrise).coerce(False).alias('total'),
             fn.COUNT(other.id).alias('count'),
         )
@@ -123,12 +124,12 @@ def _average_elos(guild_id: int, season: int, *, opponents: bool) -> dict:
         .join_from(mine, side, on=(mine.gameside == side.id))
         .join_from(mine, game, on=(mine.game == game.id))
         .where(_season_filter(guild_id, season) & rated)
-        .group_by(mine.game, mine.player, team)
+        .group_by(mine.game, mine.player, team, game.league_tier)
         .tuples()
     )
     per_game: dict = {}
-    for player_id, team_name, total, count in rows:
-        per_game.setdefault((player_id, team_name), []).append(
+    for player_id, team_name, tier, total, count in rows:
+        per_game.setdefault((player_id, team_name, tier), []).append(
             Fraction(int(total), int(count))
         )
     return {key: sum(values) / len(values) for key, values in per_game.items()}
@@ -137,11 +138,11 @@ def _average_elos(guild_id: int, season: int, *, opponents: bool) -> dict:
 def _veterans(guild_id: int, season: int) -> set[int]:
     """Players with a game in any earlier season."""
 
-    game, side, member = models.Game, models.GameSide, models.SquadMember
+    # Lineup, not squad membership: 1v1 sides have no squad.
+    game, lineup = models.Game, models.Lineup
     query = (
-        member.select(member.player)
-        .join(side, on=(member.squad == side.squad))
-        .join(game, on=(side.game == game.id))
+        lineup.select(lineup.player)
+        .join(game, on=(lineup.game == game.id))
         .where((game.guild_id == int(guild_id)) & (game.league_season < int(season)))
         .distinct()
         .tuples()
@@ -170,24 +171,25 @@ def load_mvp(
 
     players = []
     for row in records:
-        key = (row['player_id'], row['team'])
+        key = (row['player_id'], row['team'], row['tier'])
         if (
             row['player_id'] in EXCLUDED_PLAYER_IDS
             or row['tier'] is None
-            or key not in opponent_elo
-            or key not in team_elo
             or (tier is not None and row['tier'] != tier)
             or (tier is None and row['player_id'] in veterans)
         ):
             continue
         players.append({
-            **row, 'opponent_elo': opponent_elo[key], 'team_elo': team_elo[key],
+            **row,
+            'opponent_elo': opponent_elo.get(key),
+            'team_elo': team_elo.get(key),
         })
     players.sort(key=lambda p: (
         p['games'] < MIN_GAMES,
         p['losses'] - p['wins'],
-        -p['opponent_elo'],
-        p['team_elo'],
+        # A player with no rated game has no Elo, and loses that tie-break.
+        math.inf if p['opponent_elo'] is None else -p['opponent_elo'],
+        math.inf if p['team_elo'] is None else p['team_elo'],
         str(p['name']).casefold(),  # only so that full ties keep one order
     ))
     return int(season), players[:LIMIT]
@@ -195,6 +197,10 @@ def load_mvp(
 
 def _round(value: Fraction) -> int:
     return math.floor(value + Fraction(1, 2))  # half up, like PostgreSQL
+
+
+def _elo_text(value: Fraction | None) -> str:
+    return '-' if value is None else str(_round(value))
 
 
 def message(category: str, season: int | None, players: list[dict]) -> str:
@@ -210,7 +216,7 @@ def message(category: str, season: int | None, players: list[dict]) -> str:
         record = f'{p["wins"]}-{p["losses"]}-{p["incomplete"]}'
         lines.append(
             f'{rank:>2}  {name:<{NAME_WIDTH}}  {record:<6}  '
-            f'{_round(p["opponent_elo"]):>4}  {_round(p["team_elo"]):>4}'
+            f'{_elo_text(p["opponent_elo"]):>4}  {_elo_text(p["team_elo"]):>4}'
         )
     table = '\n'.join(lines)
     return f'**{title}**\n```\n{table}\n```\n\n{FORMULA_NOTE}\n{FORMULA_SUMMARY}'

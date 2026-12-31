@@ -1711,6 +1711,7 @@ class league(commands.Cog):
 
     @commands.command(usage='[season] plat | gold | silver | bronze | copper | rookie')
     @settings.in_bot_channel()
+    @settings.is_mod_check()
     async def mvp(self, ctx, *, arguments: str = ''):
         """
         Top 10 MVP leaderboard for one tier, or for rookies.
