@@ -204,7 +204,7 @@ def validate_house_name(value: str | None) -> str:
 
 def _reload_house(request: HouseAttributeMutationRequest):
     try:
-        return models.House.get_by_id(int(request.house_id))
+        return models.House.get_for_update(int(request.house_id))
     except peewee.DoesNotExist as exc:
         raise HouseAttributeLookupError(
             'The requested House no longer exists.'
@@ -224,7 +224,7 @@ def mutate_house_attribute(
     if request.attribute not in {HOUSE_ATTRIBUTE_NAME, HOUSE_ATTRIBUTE_IMAGE}:
         raise HouseAttributeValidationError('The House attribute is invalid.')
 
-    with models.db.connection_context():
+    with models.db.connection_context(), models.db.atomic():
         house = _reload_house(request)
         old_name = str(house.name)
         old_url = str(house.image_url) if house.image_url else None
@@ -275,22 +275,23 @@ def mutate_house_attribute(
             new_url = None
 
         try:
-            with models.db.atomic():
+            if request.attribute == HOUSE_ATTRIBUTE_NAME:
                 house.name = new_name
+                house.save(only=[models.House.name])
+                change = (
+                    f'renamed House {old_name!r} to {new_name!r}'
+                )
+            else:
                 house.image_url = new_url
-                house.save()
-                if request.attribute == HOUSE_ATTRIBUTE_NAME:
-                    change = (
-                        f'renamed House {old_name!r} to {new_name!r}'
-                    )
-                elif image_operation == HOUSE_IMAGE_LOCAL:
+                house.save(only=[models.House.image_url])
+                if image_operation == HOUSE_IMAGE_LOCAL:
                     change = f'updated the local image for House {old_name}'
                 else:
                     change = f'cleared the image for House {old_name}'
-                models.GameLog.write(
-                    guild_id=int(request.guild_id),
-                    message=f'{request.requester_description} {change}',
-                )
+            models.GameLog.write(
+                guild_id=int(request.guild_id),
+                message=f'{request.requester_description} {change}',
+            )
         except peewee.IntegrityError as exc:
             raise HouseAttributeValidationError(
                 f'A House named **{new_name}** already exists.'

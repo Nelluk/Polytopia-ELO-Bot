@@ -6,7 +6,6 @@ import settings
 import logging
 import asyncio
 import modules.exceptions as exceptions
-import datetime
 import random
 import peewee
 from modules import game_ping
@@ -14,7 +13,7 @@ from modules import game_ping_workers
 from modules import role_leaderboard as role_leaderboard_service
 from modules import role_leaderboard_workers
 from modules import beta_feedback_views
-from modules import staff_help
+from modules import staff_help, stats_workers
 # import modules.imgen as imgen
 # import modules.achievements as achievements
 
@@ -158,45 +157,20 @@ class misc(commands.Cog):
     async def stats(self, ctx):
         """ Display statistics on games logged with this bot """
 
+        counts = await stats_workers.run_stats(ctx.guild.id)
         embed = discord.Embed(title='PolyELO Statistics')
-        last_month = (datetime.datetime.now() + datetime.timedelta(days=-30))
-        last_quarter = (datetime.datetime.now() + datetime.timedelta(days=-90))
-        last_week = (datetime.datetime.now() + datetime.timedelta(days=-7))
-
-        games_played = models.Game.select().where(models.Game.is_completed == 1)
-        games_played_90d = models.Game.select().where((models.Game.is_pending == 0) & (models.Game.date > last_quarter))
-        games_played_30d = models.Game.select().where((models.Game.is_pending == 0) & (models.Game.date > last_month))
-        games_played_7d = models.Game.select().where((models.Game.is_pending == 0) & (models.Game.date > last_week))
-
-        incomplete_games = models.Game.select().where((models.Game.is_pending == 0) & (models.Game.is_completed == 0))
-
-        participants_90d = models.Lineup.select(models.Lineup.player.discord_member).join(models.Game).join_from(models.Lineup, models.Player).join(models.DiscordMember).where(
-            (models.Lineup.game.date > last_quarter)
-        ).group_by(models.Lineup.player.discord_member).distinct()
-
-        participants_30d = models.Lineup.select(models.Lineup.player.discord_member).join(models.Game).join_from(models.Lineup, models.Player).join(models.DiscordMember).where(
-            (models.Lineup.game.date > last_month)
-        ).group_by(models.Lineup.player.discord_member).distinct()
-
-        participants_7d = models.Lineup.select(models.Lineup.player.discord_member).join(models.Game).join_from(models.Lineup, models.Player).join(models.DiscordMember).where(
-            (models.Lineup.game.date > last_week)
-        ).group_by(models.Lineup.player.discord_member).distinct()
-
         embed.add_field(value='\u200b', name=f'`{"----------------------------------":<35}` Global (Local)', inline=False)
 
-        stats_0 = (f'`{"Total games completed:":<35}\u200b` {games_played.count()} ({games_played.where(models.Game.guild_id == ctx.guild.id).count()})\n'
-                   f'`{"Incomplete games:":<35}\u200b` {incomplete_games.count()} ({incomplete_games.where(models.Game.guild_id == ctx.guild.id).count()})\n')
-        embed.add_field(value='\u200b', name=stats_0[:256], inline=False)
-        stats_1 = (f'`{"Games created in last 90 days:":<35}\u200b`\u200b {games_played_90d.count()} ({games_played_90d.where(models.Game.guild_id == ctx.guild.id).count()})\n'
-                      f'`{"Games created in last 30 days:":<35}\u200b`\u200b {games_played_30d.count()} ({games_played_30d.where(models.Game.guild_id == ctx.guild.id).count()})\n'
-                      f'`{"Games created in last 7 days:":<35}\u200b`\u200b {games_played_7d.count()} ({games_played_7d.where(models.Game.guild_id == ctx.guild.id).count()})\n'
-                   )
-        embed.add_field(value='\u200b', name=stats_1[:256], inline=False)
+        def add_counts(labels, rows):
+            lines = [
+                f'`{label:<35}\u200b` {total} ({local})'
+                for label, (total, local) in zip(labels, rows, strict=True)
+            ]
+            embed.add_field(value='\u200b', name='\n'.join(lines), inline=False)
 
-        stats_2 = (f'`{"Participants in last 90 days:":<35}\u200b` {participants_90d.count()} ({participants_90d.where(models.Game.guild_id == ctx.guild.id).count()})\n'
-                   f'`{"Participants in last 30 days:":<35}\u200b` {participants_30d.count()} ({participants_30d.where(models.Game.guild_id == ctx.guild.id).count()})\n'
-                   f'`{"Participants in last 7 days:":<35}\u200b` {participants_7d.count()} ({participants_7d.where(models.Game.guild_id == ctx.guild.id).count()})\n')
-        embed.add_field(value='\u200b', name=stats_2[:256], inline=False)
+        add_counts(('Total games completed:', 'Incomplete games:'), counts[:2])
+        for label, rows in (('Games created', counts[2:5]), ('Participants', counts[5:])):
+            add_counts([f'{label} in last {days} days:' for days in (90, 30, 7)], rows)
         await ctx.send(embed=embed)
 
     @commands.command(hidden=True, usage='message')

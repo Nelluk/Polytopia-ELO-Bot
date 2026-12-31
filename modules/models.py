@@ -132,11 +132,16 @@ class House(BaseModel):  # An affiliation of Teams (probably only used for PolyC
     image_url = TextField(null=True)
     league_tokens = SmallIntegerField(default=0, null=False)
 
+    @classmethod
+    def get_for_update(cls, house_id):
+        """Serialize token and attribute checks inside the caller's transaction."""
+        return cls.select().where(cls.id == house_id).for_update().get()
+
     def update_tokens(self, new_count):
         logger.debug(f'Updating league_tokens on {self.name} {self.id} from {self.league_tokens} to {new_count}')
         old_count = self.league_tokens
         self.league_tokens = new_count
-        self.save()
+        self.save(only=[House.league_tokens])
         return (old_count, new_count)
     
     def get_or_except(house_name: str):

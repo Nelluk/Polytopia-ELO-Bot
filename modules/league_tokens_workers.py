@@ -249,9 +249,9 @@ def mutate_league_tokens(
         )
     note = validate_note(request.note)
 
-    with models.db.connection_context():
+    with models.db.connection_context(), models.db.atomic():
         try:
-            house = models.House.get_by_id(int(request.house_id))
+            house = models.House.get_for_update(int(request.house_id))
         except models.House.DoesNotExist as exc:
             raise LeagueTokensLookupError(
                 'The requested House no longer exists.'
@@ -277,13 +277,12 @@ def mutate_league_tokens(
             f'for House ID={int(house.id)} {old_name} from {old_balance} '
             f'to {int(request.new_balance)}{note_suffix}'
         )
-        with models.db.atomic():
-            house.league_tokens = int(request.new_balance)
-            house.save()
-            log = models.GameLog.write(
-                guild_id=int(request.guild_id),
-                message=audit_message,
-            )
+        house.league_tokens = int(request.new_balance)
+        house.save(only=[models.House.league_tokens])
+        log = models.GameLog.write(
+            guild_id=int(request.guild_id),
+            message=audit_message,
+        )
 
         return LeagueTokensMutationResult(
             guild_id=int(request.guild_id),

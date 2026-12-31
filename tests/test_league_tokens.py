@@ -192,7 +192,7 @@ class WorkerTests(unittest.TestCase):
         house = SimpleNamespace(id=7, name='Ninjas', league_tokens=3, save=mock.Mock())
         log = SimpleNamespace(id=91, message_ts='now')
         with mock.patch.object(workers.models, 'db', database), mock.patch.object(
-            workers.models.House, 'get_by_id', return_value=house
+            workers.models.House, 'get_for_update', return_value=house
         ), mock.patch.object(workers.models.GameLog, 'write', return_value=log):
             with self.assertRaises(workers.LeagueTokensPermissionError):
                 workers.mutate_league_tokens(mutation_request(requester_level=4))
@@ -207,11 +207,12 @@ class WorkerTests(unittest.TestCase):
         house = SimpleNamespace(id=7, name='Ninjas', league_tokens=3, save=mock.Mock())
         log = SimpleNamespace(id=91, message_ts='now')
         with mock.patch.object(workers.models, 'db', database), mock.patch.object(
-            workers.models.House, 'get_by_id', return_value=house
+            workers.models.House, 'get_for_update', return_value=house
         ), mock.patch.object(
             workers.models.GameLog, 'write', return_value=log
         ) as write:
             result = workers.mutate_league_tokens(mutation_request())
+        house.save.assert_called_once_with(only=[workers.models.House.league_tokens])
         message = write.call_args.kwargs['message']
         self.assertIn('**Actor** (`10`)', message)
         self.assertIn('House ID=7', message)
@@ -223,13 +224,13 @@ class WorkerTests(unittest.TestCase):
         database = FakeDatabase()
         house = SimpleNamespace(id=7, name='Ninjas', league_tokens=9, save=mock.Mock())
         with mock.patch.object(workers.models, 'db', database), mock.patch.object(
-            workers.models.House, 'get_by_id', return_value=house
+            workers.models.House, 'get_for_update', return_value=house
         ), mock.patch.object(workers.models.GameLog, 'write') as write:
             with self.assertRaises(workers.LeagueTokensConflictError):
                 workers.mutate_league_tokens(mutation_request())
         house.save.assert_not_called()
         write.assert_not_called()
-        self.assertEqual(database.atomics, 0)
+        self.assertEqual(database.atomics, 1)
 
     def test_note_and_smallint_bounds_are_validated_before_connection(self):
         with self.assertRaises(workers.LeagueTokensValidationError):

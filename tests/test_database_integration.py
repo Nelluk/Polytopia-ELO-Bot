@@ -1147,6 +1147,28 @@ class DevelopmentDatabaseIntegrationTests(unittest.TestCase):
             ),
         )
 
+    def test_house_mutations_lock_the_row_before_validation(self):
+        """A second worker cannot acquire the same House until commit."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        house = self.models.House
+        house_id = house.select(house.id).order_by(house.id).scalar()
+        if house_id is None:
+            self.skipTest('development database has no House to inspect')
+
+        def try_lock():
+            with self.models.db.connection_context(), self.models.db.atomic():
+                return house.select().where(house.id == house_id).for_update(
+                    nowait=True
+                ).get().id
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with self.rollback_scope():
+                self.assertEqual(house.get_for_update(house_id).id, house_id)
+                with self.assertRaisesRegex(peewee.OperationalError, 'could not obtain lock'):
+                    pool.submit(try_lock).result(timeout=5)
+            self.assertEqual(pool.submit(try_lock).result(timeout=5), house_id)
+
     def test_house_attribute_worker_reads_and_rolls_back_real_schema(self):
         """Exercise P8.8 read and audit-failure rollback under the dev gate."""
 

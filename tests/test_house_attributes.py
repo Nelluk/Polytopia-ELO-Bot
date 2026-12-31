@@ -203,7 +203,7 @@ class WorkerTests(unittest.TestCase):
             image_url=None,
             save=mock.Mock(),
         )
-        house_model = SimpleNamespace(get_by_id=mock.Mock(return_value=house))
+        house_model = SimpleNamespace(name=workers.models.House.name, get_for_update=mock.Mock(return_value=house))
         database = FakeDatabase()
         game_log = SimpleNamespace(write=mock.Mock())
         with mock.patch.object(workers.models, 'db', database), mock.patch.object(
@@ -215,6 +215,7 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(result.old_name, 'Ninjas')
         self.assertEqual(result.house_name, 'New Ninjas')
         self.assertEqual(house.name, 'New Ninjas')
+        house.save.assert_called_once_with(only=[workers.models.House.name])
         self.assertEqual(database.atomics, 1)
         game_log.write.assert_called_once()
 
@@ -240,7 +241,7 @@ class WorkerTests(unittest.TestCase):
         with tempfile.NamedTemporaryFile() as staged, mock.patch.object(
             workers.models, 'db', database
         ), mock.patch.object(
-            workers.models.House, 'get_by_id', return_value=house
+            workers.models.House, 'get_for_update', return_value=house
         ), mock.patch.object(
             workers.models.GameLog, 'write'
         ) as audit, mock.patch.object(
@@ -258,6 +259,7 @@ class WorkerTests(unittest.TestCase):
             )
         self.assertIsNone(result.image_url)
         self.assertIsNone(house.image_url)
+        house.save.assert_called_once_with(only=[workers.models.House.image_url])
         self.assertEqual(database.atomics, 1)
         audit.assert_called_once()
 
