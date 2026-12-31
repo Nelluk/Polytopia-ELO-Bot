@@ -1174,6 +1174,63 @@ class league(commands.Cog):
             ),
         )
 
+    @league_group.command(
+        name='fatlb',
+        description='Rank players by FAT (trade) price.',
+    )
+    @discord.app_commands.describe(
+        season='Optional last season of the three-season window.',
+        record='Show season records by tier. Default: on.',
+    )
+    @discord.app_commands.checks.cooldown(2, 30.0, key=lambda interaction: interaction.channel_id)
+    async def league_fatlb_slash(
+        self,
+        interaction: discord.Interaction,
+        season: discord.app_commands.Range[int, 1, 32767] | None = None,
+        record: bool = True,
+    ):
+        await league_reports.run_fat_slash(
+            interaction, self.fatlb, 'players', season, record
+        )
+
+    @league_group.command(
+        name='fathouse',
+        description='Rank Houses by total FAT (trade) price.',
+    )
+    @discord.app_commands.describe(
+        season='Optional last season of the three-season window.',
+        record='Show season records by tier. Default: off.',
+    )
+    @discord.app_commands.checks.cooldown(2, 30.0, key=lambda interaction: interaction.channel_id)
+    async def league_fathouse_slash(
+        self,
+        interaction: discord.Interaction,
+        season: discord.app_commands.Range[int, 1, 32767] | None = None,
+        record: bool = False,
+    ):
+        await league_reports.run_fat_slash(
+            interaction, self.fathouse, 'houses', season, record
+        )
+
+    @league_group.command(
+        name='fatteam',
+        description='Rank teams by total FAT (trade) price.',
+    )
+    @discord.app_commands.describe(
+        season='Optional last season of the three-season window.',
+        record='Show season records by tier. Default: off.',
+    )
+    @discord.app_commands.checks.cooldown(2, 30.0, key=lambda interaction: interaction.channel_id)
+    async def league_fatteam_slash(
+        self,
+        interaction: discord.Interaction,
+        season: discord.app_commands.Range[int, 1, 32767] | None = None,
+        record: bool = False,
+    ):
+        await league_reports.run_fat_slash(
+            interaction, self.fatteam, 'teams', season, record
+        )
+
     @commands.command()
     @settings.on_polychampions()
     async def imalive(self, ctx, *, member: discord.Member = None):
@@ -1725,6 +1782,72 @@ class league(commands.Cog):
             ctx,
             lambda: league_reports.tiergrid_report(season, tier, ctx.guild.id),
         )
+
+    @settings.in_bot_channel_strict()
+    @commands.command(usage='[season] [record|norecord]')
+    @commands.cooldown(2, 30, commands.BucketType.channel)
+    async def fatlb(self, ctx, *, filters: str = ''):
+        """
+        Players ranked by FAT (trade) price.
+
+        Covers current members with a game in the last three seasons. A player
+        with an unconfirmed game in the newest season is priced on the three
+        seasons before it. Give a season number to end the window there.
+
+        Season records by tier are on by default; add `norecord` to
+        hide them.
+
+        **Examples**
+        `[p]fatlb`
+        `[p]fatlb 22`
+        `[p]fatlb norecord`
+        """
+
+        await league_reports.run_fat_prefix(self.bot, ctx, 'players', filters)
+
+    @settings.in_bot_channel_strict()
+    @commands.command(usage='[season] [record|norecord]')
+    @commands.cooldown(2, 30, commands.BucketType.channel)
+    async def fathouse(self, ctx, *, filters: str = ''):
+        """
+        Houses ranked by total FAT (trade) price.
+
+        Covers current members with a game in the last three seasons. A player
+        with an unconfirmed game in the newest season is priced on the three
+        seasons before it. Give a season number to end the window there.
+
+        Season records by tier are off by default; add `record` to
+        show them.
+
+        **Examples**
+        `[p]fathouse`
+        `[p]fathouse 22`
+        `[p]fathouse record`
+        """
+
+        await league_reports.run_fat_prefix(self.bot, ctx, 'houses', filters)
+
+    @settings.in_bot_channel_strict()
+    @commands.command(usage='[season] [record|norecord]')
+    @commands.cooldown(2, 30, commands.BucketType.channel)
+    async def fatteam(self, ctx, *, filters: str = ''):
+        """
+        Teams, with their House, ranked by total FAT (trade) price.
+
+        Covers current members with a game in the last three seasons. A player
+        with an unconfirmed game in the newest season is priced on the three
+        seasons before it. Give a season number to end the window there.
+
+        Season records by tier are off by default; add `record` to
+        show them.
+
+        **Examples**
+        `[p]fatteam`
+        `[p]fatteam 22`
+        `[p]fatteam record`
+        """
+
+        await league_reports.run_fat_prefix(self.bot, ctx, 'teams', filters)
 
     @commands.command(aliases=['joinnovas'])
     async def novas(self, ctx, *, arg=None):
