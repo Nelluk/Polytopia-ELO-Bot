@@ -28,6 +28,7 @@ import modules.league_tokens_workers as league_tokens_workers
 import modules.league_season as league_season
 import modules.league_season_views as league_season_views
 import modules.league_season_workers as league_season_workers
+import modules.league_mvp as league_mvp
 import modules.league_reports as league_reports
 import modules.league_free_agents as league_free_agents
 import modules.league_free_agent_reactions as league_free_agent_reactions
@@ -1707,6 +1708,23 @@ class league(commands.Cog):
                 content=league_season.legacy_text(result),
             )
 
+
+    @commands.command(usage='[season] plat | gold | silver | bronze | copper | rookie')
+    @settings.in_bot_channel()
+    @settings.is_mod_check()
+    async def mvp(self, ctx, *, arguments: str = ''):
+        """
+        Top 10 MVP leaderboard for one tier, or for rookies.
+
+        Uses the latest season unless you give a season number.
+
+        **Examples**
+        `[p]mvp silver`
+        `[p]mvp rookie`
+        `[p]mvp 22 plat`
+        """
+
+        await league_mvp.run_prefix(ctx, arguments)
 
     @commands.command(usage='season tier')
     @settings.in_bot_channel()
