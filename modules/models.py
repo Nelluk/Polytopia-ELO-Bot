@@ -16,6 +16,7 @@ from playhouse.postgres_ext import *
 import settings
 from modules import (
     channels,
+    elo_peaks,
     exceptions,
     image_storage,
     player_timezone_values,
@@ -1993,9 +1994,17 @@ class Game(BaseModel):
 
         return newgame, warnings
 
-    def reverse_elo_changes(self):
+    def reverse_elo_changes(self, *, peak_targets=None):
         logger.debug(f'reverse_elo_changes for game {self.id}')
+        players, members = peak_targets if peak_targets is not None else (set(), set())
         for lineup in self.lineup:
+            if self.is_ranked:
+                players.add(lineup.player_id)
+                if any(value is not None for value in (
+                    lineup.elo_after_game_global, lineup.elo_after_game_global_moonrise,
+                    lineup.elo_after_game_global_alltime,
+                )):
+                    members.add(lineup.player.discord_member_id)
             lineup.player.elo += lineup.elo_change_player * -1
             lineup.player.elo_alltime += lineup.elo_change_player_alltime * -1
             lineup.player.elo_moonrise += lineup.elo_change_player_moonrise * -1
@@ -2039,6 +2048,9 @@ class Game(BaseModel):
             gameside.team_elo_after_game = None
             gameside.team_elo_after_game_alltime = None
             gameside.save()
+
+        if peak_targets is None:
+            elo_peaks.restore_peaks(db, (settings.bot_id, settings.bot_id_beta), players, members)
 
     def delete_game(self):
         # resets any relevant ELO changes to players and teams, deletes related lineup records, and deletes the game entry itself
@@ -2731,12 +2743,15 @@ class Game(BaseModel):
         ).order_by(Game.completed_ts).prefetch(GameSide, Lineup)
 
         elo_logger.debug(f'recalculate_elo_since {timestamp}')
+        # Remove superseded peaks in bulk before replay builds new ones.
+        peak_targets = (set(), set())
         for g in games:
-            g.reverse_elo_changes()
+            g.reverse_elo_changes(peak_targets=peak_targets)
             g.is_completed = 0  # To have correct completed game counts for new ELO calculations
             g.is_confirmed = 0
             g.save()
 
+        elo_peaks.restore_peaks(db, (settings.bot_id, settings.bot_id_beta), *peak_targets)
         for g in games:
             full_game = Game.load_full_game(game_id=g.id)
             full_game.declare_winner(winning_side=full_game.winner, confirm=True)

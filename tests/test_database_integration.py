@@ -6786,11 +6786,10 @@ class DevelopmentDatabaseIntegrationTests(unittest.TestCase):
                 tuple(player.elo_moonrise for player in reversed_players),
                 (1000, 1000),
             )
-            # Reversal restores current ratings and clears per-game snapshots,
-            # while intentionally retaining the historical maximum reached.
+            # The sole ranked game no longer supports a peak above baseline.
             self.assertEqual(
                 tuple(player.elo_max_moonrise for player in reversed_players),
-                (1044, 1000),
+                (1000, 1000),
             )
             reversed_lineups = tuple(
                 self.models.Lineup.select()
@@ -6912,8 +6911,21 @@ class DevelopmentDatabaseIntegrationTests(unittest.TestCase):
                 tuple(row[0] for row in before_replay[0]),
                 (1010, 1050),
             )
+            self.models.Player.update(elo_max_moonrise=1800).where(
+                self.models.Player.id == players[0].id
+            ).execute()
             self.models.Game.recalculate_elo_since(completed_ts)
             self.assertEqual(graph_snapshot(), before_replay)
+
+            # Delete the first win. Its winner now has only a loss, and the
+            # second winner's result must be replayed against baseline ELO.
+            self.models.Game.get_by_id(first_game.id).delete_game()
+            after_delete = graph_snapshot()
+            self.assertEqual(after_delete[0][0][1::2], (1000, 1000))
+            self.assertLess(after_delete[0][0][0], 1000)
+            self.assertGreater(after_delete[0][1][0], 1000)
+            self.assertNotEqual(after_delete[0][1][0], before_replay[0][1][0])
+            self.assertEqual(after_delete[0][1][0::2], after_delete[0][1][1::2])
 
         self.assertEqual(
             self.models.Game.select().where(
@@ -6988,14 +7000,11 @@ class DevelopmentDatabaseIntegrationTests(unittest.TestCase):
             )
             self.assertEqual(
                 reversed_graph['players'],
-                ((1000, 1053, 1000, 1053),) * 2
-                + ((1000, 1000, 1000, 1000),) * 2,
+                ((1000, 1000, 1000, 1000),) * 4,
             )
             self.assertEqual(
                 reversed_graph['members'],
-                ((1000, 1053, 1000, 1053),) * 2
-                + ((1000, 1000, 1000, 1000),) * 2
-                if global_enabled else ((1000, 1000, 1000, 1000),) * 4,
+                ((1000, 1000, 1000, 1000),) * 4,
             )
             self.assertEqual(reversed_graph['teams'], ((1000, 1000),) * 2)
             self.assertEqual(reversed_graph['squads'], (1000, 1000))
