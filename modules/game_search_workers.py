@@ -10,6 +10,8 @@ from dataclasses import dataclass
 import logging
 import re
 
+import peewee
+
 import settings
 from modules import models
 
@@ -168,10 +170,51 @@ def _status(game) -> str:
     return 'completed'
 
 
-def _matches_status(game, status: str) -> bool:
-    if status == 'unfinished':
-        return _status(game) in ('open', 'active', 'unconfirmed')
-    return status == 'all' or _status(game) == status
+def _history_games(query, status):
+    # Outcome filters replace the status in Game.search. Intersect them here
+    # before LIMIT so a sparse status cannot disappear behind newer games.
+    game = models.Game
+    conditions = {
+        'open': game.is_pending,
+        'active': ~game.is_pending & ~game.is_completed,
+        'completed': ~game.is_pending & game.is_completed & game.is_confirmed,
+        'unconfirmed': ~game.is_pending & game.is_completed & ~game.is_confirmed,
+        'unfinished': game.is_pending | ~game.is_completed | ~game.is_confirmed,
+    }
+    if status != 'all':
+        query = query.where(conditions[status])
+    return list(query.order_by(-game.completed_ts, -game.date, -game.id).limit(MAX_GAMES + 1))
+
+
+def _load_rosters(games):
+    """Populate both game and side lineups for the existing display helpers."""
+    if not games:
+        return
+    by_id = {game.id: game for game in games}
+    for game in games:
+        game.gamesides = []
+        game.lineup = []
+    side = models.GameSide
+    sides = {}
+    for row in (side.select(side, models.Team)
+                .join(models.Team, peewee.JOIN.LEFT_OUTER)
+                .where(side.game.in_(list(by_id)))
+                .order_by(side.game, side.position)):
+        game = by_id[row.game_id]
+        row.game = game
+        row.lineup = []
+        game.gamesides.append(row)
+        sides[row.id] = row
+        if row.id == game.winner_id:
+            game.winner = row
+
+    lineup = models.Lineup
+    for row in (lineup.select(lineup, models.Player, models.DiscordMember)
+                .join(models.Player).join(models.DiscordMember)
+                .where(lineup.game.in_(list(by_id)))):
+        row.gameside = sides[row.gameside_id]
+        row.gameside.lineup.append(row)
+        by_id[row.game_id].lineup.append(row)
 
 
 def _game_outcome(game) -> str:
@@ -603,7 +646,9 @@ def load_game_search(request: GameSearchRequest) -> GameSearchSnapshot:
     if request.key.status in OPEN_GAME_STATUSES:
         return _load_open_game_search(request)
 
-    with models.db.connection_context():
+    with models.db.connection_context(), models.db.atomic():
+        models.db.execute_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        models.db.execute_sql("SET LOCAL statement_timeout = '10s'")
         players, teams, title_terms, query_size = _parse_targets(
             request.query,
             request.guild_id,
@@ -636,12 +681,10 @@ def load_game_search(request: GameSearchRequest) -> GameSearchSnapshot:
             guild_id=request.guild_id,
             size_filter=size_filter,
         )
-        games = [
-            game for game in query
-            if _matches_status(game, request.key.status)
-        ]
+        games = _history_games(query, request.key.status)
         truncated = len(games) > MAX_GAMES
         games = games[:MAX_GAMES]
+        _load_rosters(games)
         rows = []
         for game in games:
             channel_mention = ''
@@ -657,7 +700,7 @@ def load_game_search(request: GameSearchRequest) -> GameSearchSnapshot:
                 outcome=_game_outcome(game),
                 ranked=bool(game.is_ranked),
                 size=str(game.size_string()),
-                roster=str(game.get_gamesides_string()),
+                roster=str(game.get_gamesides_string(sides=game.gamesides)),
                 notes=str(game.notes or ''),
                 channel_mention=channel_mention,
             ))
@@ -696,6 +739,8 @@ async def run_game_search(
         while not concurrent_future.done():
             await asyncio.sleep(0.001)
     except asyncio.CancelledError:
+        if concurrent_future.cancel():
+            raise
         task = asyncio.current_task()
         while not concurrent_future.done():
             if task is not None:

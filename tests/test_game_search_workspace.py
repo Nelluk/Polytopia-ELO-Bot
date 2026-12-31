@@ -9,6 +9,7 @@ import unittest
 from unittest import mock
 
 import discord
+import peewee
 
 from tests.test_newgame_worker import import_offline_runtime
 
@@ -388,6 +389,31 @@ class GameSearchWorkerTests(unittest.IsolatedAsyncioTestCase):
             '123456789012345678',
         )
 
+    def test_status_precedes_sql_limit_and_ties_are_stable(self):
+        game = workers.models.Game
+        db = peewee.SqliteDatabase(':memory:')
+        with db.connection_context(), db.bind_ctx(
+            [game], bind_refs=False, bind_backrefs=False
+        ), mock.patch.object(workers, 'MAX_GAMES', 1):
+            db.connection().executescript("""
+                CREATE TABLE game (id, guild_id, date, completed_ts, is_pending,
+                                   is_completed, is_confirmed, is_mobile);
+                INSERT INTO game VALUES
+                    (1,1,'2026-01-01',NULL,0,0,0,1),
+                    (2,1,'2026-01-01',NULL,0,0,0,1),
+                    (3,1,'2026-01-01',NULL,0,0,0,1),
+                    (4,1,'2026-01-02',NULL,1,0,0,1),
+                    (5,1,'2026-01-02',NULL,0,1,0,1),
+                    (6,1,'2026-01-02',NULL,0,1,1,1),
+                    (7,2,'2026-01-02',NULL,0,0,0,1);
+            """)
+            query = game.search(guild_id=1).select(game.id)
+            for status, ids in [('active', [3, 2]), ('completed', [6]),
+                                ('open', [4]), ('unconfirmed', [5]),
+                                ('unfinished', [5, 4]), ('all', [6, 5])]:
+                rows = workers._history_games(query, status)
+                self.assertEqual([row.id for row in rows], ids)
+
     def test_worker_owns_connection_and_returns_frozen_rows(self):
         events = []
 
@@ -409,9 +435,11 @@ class GameSearchWorkerTests(unittest.IsolatedAsyncioTestCase):
             winner_id=None,
             gamesides=(),
             size_string=lambda: '1v1',
-            get_gamesides_string=lambda: 'A vs B',
+            get_gamesides_string=lambda **kwargs: 'A vs B',
         )
         with (
+            mock.patch.object(workers.models.db, 'atomic'),
+            mock.patch.object(workers.models.db, 'execute_sql'),
             mock.patch.object(
                 workers.models.db,
                 'connection_context',
@@ -425,8 +453,9 @@ class GameSearchWorkerTests(unittest.IsolatedAsyncioTestCase):
             mock.patch.object(
                 workers.models.Game,
                 'search',
-                return_value=[game],
             ),
+            mock.patch.object(workers, '_history_games', return_value=[game]),
+            mock.patch.object(workers, '_load_rosters'),
         ):
             result = workers.load_game_search(
                 workers.GameSearchRequest(
@@ -559,6 +588,8 @@ class GameSearchWorkerTests(unittest.IsolatedAsyncioTestCase):
                 )
             )
         with (
+            mock.patch.object(workers.models.db, 'atomic'),
+            mock.patch.object(workers.models.db, 'execute_sql'),
             mock.patch.object(
                 workers.models.db,
                 'connection_context',

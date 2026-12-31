@@ -245,6 +245,34 @@ def _leaderboard_title(request: PlayerLeaderboardRequest) -> str:
     return title
 
 
+def _player_records(ids, global_scope, version):
+    """Match Player/DiscordMember.get_record for the loaded rankings only."""
+    lineup, game, player = models.Lineup, models.Game, models.Player
+    owner = player.discord_member if global_scope else lineup.player
+    start, end = models.moonrise_or_air_date_range(version)
+    query = (lineup
+             .select(owner,
+                     peewee.fn.COUNT(lineup.id).filter(game.winner == lineup.gameside),
+                     peewee.fn.COUNT(lineup.id).filter(game.winner != lineup.gameside))
+             .join(game)
+             .where(owner.in_(ids), game.is_completed, game.is_confirmed,
+                    game.is_ranked, game.date.between(start, end))
+             .group_by(owner))
+    if global_scope:
+        query = (query.join_from(lineup, player)
+                 .where(game.guild_id.in_(settings.servers_included_in_global_lb())))
+    return {key: (wins, losses) for key, wins, losses in query.tuples()}
+
+
+def _local_identities(ids):
+    player, member, team = models.Player, models.DiscordMember, models.Team
+    query = (player.select(player.id, member.discord_id, team.emoji)
+             .join(member)
+             .join_from(player, team, peewee.JOIN.LEFT_OUTER)
+             .where(player.id.in_(ids)))
+    return {key: (discord_id, emoji or '') for key, discord_id, emoji in query.tuples()}
+
+
 def load_player_leaderboard(
     request: PlayerLeaderboardRequest,
 ) -> PlayerLeaderboardResult:
@@ -265,7 +293,10 @@ def load_player_leaderboard(
     version = 'ALLTIME' if request.era == 'all-time' else None
     global_scope = request.scope == 'global'
 
-    with models.db.connection_context():
+    # Rankings, identity lookups and records must describe the same snapshot.
+    with models.db.connection_context(), models.db.atomic():
+        models.db.execute_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        models.db.execute_sql("SET LOCAL statement_timeout = '10s'")
         query = target_model.leaderboard(
             date_cutoff=date_cutoff,
             guild_id=request.guild_id,
@@ -274,16 +305,16 @@ def load_player_leaderboard(
         )
         total_ranked = query.count()
         rows = []
-        for rank, player in enumerate(
-            query[:MAX_LOADED_ROWS],
-            start=1,
-        ):
-            wins, losses = player.get_record(version=version)
-            team_emoji = (
-                player.team.emoji
-                if not global_scope and player.team
-                else ''
-            )
+        players = list(query.limit(MAX_LOADED_ROWS))
+        ids = [player.id for player in players]
+        records = _player_records(ids, global_scope, version) if ids else {}
+        identities = _local_identities(ids) if ids and not global_scope else {}
+        for rank, player in enumerate(players, start=1):
+            wins, losses = records.get(player.id, (0, 0))
+            if global_scope:
+                discord_id, team_emoji = player.discord_id, ''
+            else:
+                discord_id, team_emoji = identities[player.id]
             rows.append(
                 PlayerLeaderboardRow(
                     rank=rank,
@@ -292,11 +323,7 @@ def load_player_leaderboard(
                     wins=int(wins),
                     losses=int(losses),
                     team_emoji=str(team_emoji),
-                    discord_id=int(
-                        player.discord_id
-                        if global_scope
-                        else player.discord_member.discord_id
-                    ),
+                    discord_id=int(discord_id),
                 )
             )
 
@@ -810,6 +837,8 @@ async def _run_bounded_leaderboard_call(call):
         while not concurrent_future.done():
             await asyncio.sleep(0.001)
     except asyncio.CancelledError:
+        if concurrent_future.cancel():
+            raise
         task = asyncio.current_task()
         while not concurrent_future.done():
             if task is not None:

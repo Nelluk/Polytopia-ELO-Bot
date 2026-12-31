@@ -53,6 +53,8 @@ def result_with_rows(count=23):
 
 class FakeDatabase:
     def __init__(self):
+        self.atomic = mock.MagicMock()
+        self.execute_sql = mock.Mock()
         self.opened = 0
         self.closed = 0
 
@@ -77,8 +79,8 @@ class FakeQuery:
     def count(self):
         return len(self.rows)
 
-    def __getitem__(self, item):
-        return self.rows[item]
+    def limit(self, count):
+        return self.rows[:count]
 
 
 class CapturingModelQuery:
@@ -108,7 +110,7 @@ class CapturingModelQuery:
     def count(self):
         return self.count_value
 
-    def __getitem__(self, item):
+    def limit(self, count):
         return []
 
 
@@ -130,25 +132,49 @@ def expression_contains_in(expression, field, expected_values):
 
 
 class PlayerLeaderboardWorkerTests(unittest.TestCase):
+    def test_grouped_records_preserve_era_scope_and_confirmation(self):
+        models = leaderboard_workers.models
+        db = peewee.SqliteDatabase(':memory:')
+        with db.connection_context(), db.bind_ctx(
+            [models.Game, models.Lineup, models.Player],
+            bind_refs=False, bind_backrefs=False,
+        ), mock.patch.object(
+            leaderboard_workers.settings, 'servers_included_in_global_lb', return_value=[1, 2]
+        ):
+            db.connection().executescript("""
+                CREATE TABLE game (id, guild_id, date, is_completed, is_confirmed, is_ranked, winner_id);
+                CREATE TABLE lineup (id, game_id, player_id, gameside_id);
+                CREATE TABLE player (id, discord_member_id);
+                INSERT INTO player VALUES (1, 101), (2, 101), (3, 101);
+                INSERT INTO game VALUES
+                    (1, 1, '2020-12-01', 1, 1, 1, 10),
+                    (2, 2, '2026-01-01', 1, 1, 1, 21),
+                    (3, 3, '2026-01-01', 1, 1, 1, 30),
+                    (4, 1, '2020-11-30', 1, 1, 1, 40),
+                    (5, 1, '2026-01-01', 1, 0, 1, 50),
+                    (6, 1, '2026-01-01', 1, 1, 0, 60);
+                INSERT INTO lineup VALUES (1,1,1,10), (2,2,2,20), (3,3,3,30),
+                                          (4,4,1,40), (5,5,1,50), (6,6,1,60);
+            """)
+            records = leaderboard_workers._player_records
+            self.assertEqual(records([1, 2], False, None), {1: (1, 0), 2: (0, 1)})
+            self.assertEqual(records([101], True, None), {101: (1, 1)})
+            self.assertEqual(records([101], True, 'ALLTIME'), {101: (2, 1)})
+            self.assertEqual(records([1], False, 'ALLTIME'), {1: (2, 0)})
+
     def test_worker_owns_connection_and_returns_primitive_rows(self):
         database = FakeDatabase()
         received = {}
         players = [
-            SimpleNamespace(
-                name='Alpha',
-                elo_field=1450,
-                team=SimpleNamespace(emoji='🏹'),
-                discord_member=SimpleNamespace(discord_id=101),
-                get_record=lambda version=None: (7, 3),
-            ),
-            SimpleNamespace(
-                name='Beta',
-                elo_field=1400,
-                team=None,
-                discord_member=SimpleNamespace(discord_id=102),
-                get_record=lambda version=None: (5, 4),
-            ),
+            SimpleNamespace(id=1, name='Alpha', elo_field=1450),
+            SimpleNamespace(id=2, name='Beta', elo_field=1400),
         ]
+        self.enterContext(mock.patch.object(
+            leaderboard_workers, '_local_identities', return_value={1: (101, '🏹'), 2: (102, '')}
+        ))
+        self.enterContext(mock.patch.object(
+            leaderboard_workers, '_player_records', return_value={1: (7, 3), 2: (5, 4)}
+        ))
 
         def leaderboard(**kwargs):
             received.update(kwargs)
@@ -183,15 +209,10 @@ class PlayerLeaderboardWorkerTests(unittest.TestCase):
     def test_global_peak_all_time_all_players_mapping(self):
         database = FakeDatabase()
         received = {}
-        member = SimpleNamespace(
-            name='Global Alpha',
-            elo_field=1700,
-            discord_id=201,
-            get_record=lambda version=None: (
-                9 if version == 'ALLTIME' else 0,
-                2,
-            ),
-        )
+        member = SimpleNamespace(id=1, name='Global Alpha', elo_field=1700, discord_id=201)
+        records = self.enterContext(mock.patch.object(
+            leaderboard_workers, '_player_records', return_value={1: (9, 2)}
+        ))
 
         def leaderboard(**kwargs):
             received.update(kwargs)
@@ -216,6 +237,7 @@ class PlayerLeaderboardWorkerTests(unittest.TestCase):
         ):
             result = leaderboard_workers.load_player_leaderboard(request)
 
+        records.assert_called_once_with([1], True, 'ALLTIME')
         self.assertEqual(received['date_cutoff'], datetime.date.min)
         self.assertTrue(received['max_flag'])
         self.assertEqual(received['version'], 'ALLTIME')
@@ -248,24 +270,21 @@ class PlayerLeaderboardWorkerTests(unittest.TestCase):
                     name='Matrix Player',
                     elo_field=elo_values[(rating, version)],
                     discord_id=501,
-                    discord_member=SimpleNamespace(discord_id=501),
-                    team=(
-                        SimpleNamespace(emoji='🏹')
-                        if scope == 'local'
-                        else None
-                    ),
-                    get_record=(
-                        lambda version=None: (
-                            alltime_record
-                            if version == 'ALLTIME'
-                            else current_record
-                        )
-                    ),
+                    id=1,
                 )
                 return FakeQuery([row])
 
             return leaderboard
 
+        self.enterContext(mock.patch.object(
+            leaderboard_workers, '_local_identities', return_value={1: (501, '🏹')}
+        ))
+        self.enterContext(mock.patch.object(
+            leaderboard_workers, '_player_records',
+            side_effect=lambda ids, global_scope, version: {
+                1: alltime_record if version == 'ALLTIME' else current_record
+            },
+        ))
         results = {}
         with mock.patch.object(
             leaderboard_workers.models,

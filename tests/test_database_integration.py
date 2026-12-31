@@ -996,6 +996,34 @@ class DevelopmentDatabaseIntegrationTests(unittest.TestCase):
                     & self.models.Team.name.contains(suffix)
                 ).execute()
 
+    def test_history_and_player_rankings_have_fixed_query_budgets(self):
+        from modules import game_search_workers as search, leaderboard_workers as boards
+
+        guild_id = self.profile.allowed_guild_ids[0]
+        db = self.models.db
+        calls = [
+            (search.run_game_search, search.GameSearchRequest(
+                guild_id, self.settings.owner_id, staff=True,
+            ), 3),
+            (boards.run_player_leaderboard, boards.PlayerLeaderboardRequest(
+                guild_id, population='all',
+            ), 5),
+            (boards.run_player_leaderboard, boards.PlayerLeaderboardRequest(
+                guild_id, scope='global', population='all',
+            ), 4),
+        ]
+        for worker, request, budget in calls:
+            with self.subTest(request=request), mock.patch.object(
+                db, 'execute_sql', wraps=db.execute_sql,
+            ) as sql:
+                asyncio.run(worker(request))
+                selects = [
+                    call for call in sql.call_args_list
+                    if call.args[0].lstrip().startswith('SELECT')
+                ]
+                self.assertGreater(len(selects), 0)
+                self.assertLessEqual(len(selects), budget)
+
     def test_game_search_workspace_reads_real_schema(self):
         from modules import game_search_workers
 

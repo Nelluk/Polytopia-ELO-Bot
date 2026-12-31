@@ -1755,11 +1755,13 @@ class Game(BaseModel):
             embed.add_field(name=f'__Side {side.position}__{side_name} *({side_capacity[0]}/{side_capacity[1]})*', value=player_str[:1024], inline=False)
         return embed, content_str
 
-    def get_gamesides_string(self, include_emoji=True):
+    def get_gamesides_string(self, include_emoji=True, *, sides=None):
         # yields string like:
         # :fried_shrimp: The Crawfish vs :fried_shrimp: TestAccount1 vs :spy: TestBoye1
         gameside_strings = []
-        for gameside in self.ordered_side_list():
+        if sides is None:
+            sides = self.ordered_side_list()
+        for gameside in sides:
             # logger.info(f'{self.id} gameside:', gameside)
             emoji = ''
             if gameside.team and len(gameside.lineup) > 1 and include_emoji:
@@ -2508,24 +2510,22 @@ class Game(BaseModel):
             # Unconfirmed completed games
             completed_filter, confirmed_filter, pending_filter = [1], [0], [0]
 
-        if season_filter == -1:
-            # no filter applied
-            season_query = Game.select(Game.id)
-        elif season_filter == 0:
-            # any season game
-            season_query = Game.select(Game.id).where(Game.league_season > 0)
-        else:
-            season_query = Game.select(Game.id).where(Game.league_season == season_filter)
-
+        # Omit unused filters instead of joining the entire game table
+        # back to itself for each one.
+        conditions = [
+            Game.is_completed.in_(completed_filter),
+            Game.is_confirmed.in_(confirmed_filter),
+            Game.is_mobile.in_(platform_filter),
+            Game.is_pending.in_(pending_filter),
+        ]
+        if season_filter == 0:
+            conditions.append(Game.league_season > 0)
+        elif season_filter != -1:
+            conditions.append(Game.league_season == season_filter)
         if guild_id:
-            guild_filter = Game.select(Game.id).where(Game.guild_id == guild_id)
-        else:
-            guild_filter = Game.select(Game.id)
-
+            conditions.append(Game.guild_id == guild_id)
         if size_filter:
-            size_query = Game.select(Game.id).where(Game.size == size_filter)
-        else:
-            size_query = Game.select(Game.id)
+            conditions.append(Game.size == size_filter)
 
         if team_filter:
             team_subq = GameSide.select(GameSide.game).join(Game).where(
@@ -2533,8 +2533,7 @@ class Game(BaseModel):
             ).group_by(GameSide.game).having(
                 (fn.COUNT(GameSide.team) == len(team_filter))
             )
-        else:
-            team_subq = Game.select(Game.id)
+            conditions.append(Game.id.in_(team_subq))
 
         if player_filter:
             player_subq = Lineup.select(Lineup.game).join(Game).where(
@@ -2542,8 +2541,7 @@ class Game(BaseModel):
             ).group_by(Lineup.game).having(
                 fn.COUNT(Lineup.player) == len(player_filter)
             )
-        else:
-            player_subq = Game.select(Game.id)
+            conditions.append(Game.id.in_(player_subq))
 
         if title_filter:
 
@@ -2552,16 +2550,9 @@ class Game(BaseModel):
             search_regexp = '^' + ''.join([f'(?=.*{arg})' for arg in clean_search_terms]) + '.+'
             # https://stackoverflow.com/questions/24656131/regex-for-existence-of-some-words-whose-order-doesnt-matter
 
-            title_subq = Game.select(Game.id).where(
-                (Game.notes.iregexp(search_regexp)) | (Game.name.iregexp(search_regexp))
-            )
-        else:
-            title_subq = Game.select(Game.id)
+            conditions.append(Game.notes.iregexp(search_regexp) | Game.name.iregexp(search_regexp))
 
-        if (not player_filter and not team_filter) or status_filter not in [3, 4]:
-            # No filtering on wins/losses
-            victory_subq = Game.select(Game.id)
-        else:
+        if (player_filter or team_filter) and status_filter in (3, 4):
             if player_filter:
                 # Filter wins/losses on first entry in player_filter
                 if status_filter == 3:
@@ -2587,32 +2578,9 @@ class Game(BaseModel):
                         (GameSide.team == team_filter[0]) & (GameSide.id != Game.winner)
                     )
 
-        game = Game.select().where(
-            (
-                Game.id.in_(team_subq)
-            ) & (
-                Game.id.in_(player_subq)
-            ) & (
-                Game.id.in_(title_subq)
-            ) & (
-                Game.is_completed.in_(completed_filter)
-            ) & (
-                Game.is_confirmed.in_(confirmed_filter)
-            ) & (
-                Game.id.in_(victory_subq)
-            ) & (
-                Game.id.in_(guild_filter)
-            ) & (
-                Game.id.in_(size_query)
-            ) & (
-                Game.is_mobile.in_(platform_filter)
-            ) & (
-                Game.id.in_(season_query)
-            ) & (
-                Game.is_pending.in_(pending_filter))
-        ).order_by(-Game.completed_ts, -Game.date)
+            conditions.append(Game.id.in_(victory_subq))
 
-        return game
+        return Game.select().where(*conditions).order_by(-Game.completed_ts, -Game.date)
 
     def series_record(self):
 
