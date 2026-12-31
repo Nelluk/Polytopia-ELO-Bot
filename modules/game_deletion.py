@@ -415,6 +415,22 @@ async def _publish_channels(
             )
 
 
+async def report_retained_channels(game_id, retained_channels, *, guild):
+    """Only send reconciliation details to the configured server log."""
+    if not retained_channels:
+        return
+    logger.warning('Removed pending game %s. %s', game_id, retained_channels)
+    try:
+        channel_id = settings.guild_setting(guild.id, 'log_channel')
+        channel = guild.get_channel(channel_id) if channel_id else None
+        if channel:
+            await channel.send(
+                f':warning: Pending game {game_id} was removed. {retained_channels}'
+            )
+    except Exception:
+        logger.exception('Could not report retained channels for game %s', game_id)
+
+
 async def publish_result(
     result: DeletionResult,
     *,
@@ -427,6 +443,7 @@ async def publish_result(
 
     plan = result.effect_plan
     if plan.state == game_deletion_workers.PENDING:
+        await report_retained_channels(plan.game_id, plan.retained_channels, guild=guild)
         await _publish_broadcasts(plan, bot=bot, send=send)
         await _send_post_commit_message(
             send,

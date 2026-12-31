@@ -48,6 +48,7 @@ class ExpiredGameEffectPlan:
     broadcast_targets: tuple[
         game_deletion_workers.DeletionBroadcastTarget, ...
     ]
+    retained_channels: str = ''
 
 
 @dataclass(frozen=True)
@@ -236,12 +237,16 @@ def _build_effect_plan(
         f'{request.announcement_channel_id or "none"}; '
         f'external_broadcasts={target_text}.'
     )
+    retained = game_deletion_workers.pending_channel_audit(game, request.guild_id)
+    if retained:
+        audit_text += f' {retained}'
     return ExpiredGameEffectPlan(
         game_id=int(game.id),
         guild_id=int(request.guild_id),
         announcement_channel_id=request.announcement_channel_id,
         public_message=public_message,
         broadcast_targets=broadcast_targets,
+        retained_channels=retained,
     ), audit_text
 
 

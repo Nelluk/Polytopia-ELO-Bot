@@ -346,6 +346,35 @@ class PendingDeletionTransactionTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(inspect.iscoroutinefunction(workers.delete_pending_game))
         self.assertNotIn('discord', workers.__dict__)
 
+    async def test_protected_pending_channels_are_audited_without_deletion(self):
+        game = PendingGame()
+        logs = []
+        records = self._wire_records(game)
+        game.game_chan = 800
+        game.gamesides[0].team_chan = 900
+        game.gamesides[0].team_chan_external_server = 11
+        game.is_season_game = lambda: True
+        database = self._database(game, records, logs)
+        models = self._models(game, database, logs)
+        with mock.patch.object(workers, 'models', models), mock.patch.object(
+            workers, '_snapshot_for_game', return_value=None,
+        ):
+            result = workers.delete_pending_game(request())
+        self.assertTrue(game.deleted)
+        self.assertEqual(result.effect_plan.channel_targets, ())
+        self.assertTrue(logs[-1]['is_protected'])
+        self.assertIn('protected, preserve', logs[-1]['message'])
+        self.assertIn('10/800', logs[-1]['message'])
+        self.assertIn('11/900', logs[-1]['message'])
+        self.assertNotIn('11/900', result.effect_plan.public_message)
+        staff = SimpleNamespace(send=mock.AsyncMock())
+        guild = SimpleNamespace(id=10, get_channel=lambda _: staff)
+        send = mock.AsyncMock()
+        with mock.patch.object(service.settings, 'guild_setting', return_value=555):
+            await service.publish_result(result, send=send, guild=guild, bot=None, prefix='$')
+        self.assertIn('11/900', staff.send.await_args.args[0])
+        send.assert_awaited_once_with(result.effect_plan.public_message)
+
     def test_pending_worker_rolls_back_records_and_audit_on_failure(self):
         game = PendingGame()
         logs = []

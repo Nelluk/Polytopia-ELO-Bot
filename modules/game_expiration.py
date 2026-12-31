@@ -67,6 +67,11 @@ async def publish_purge_result(result, *, bot, guild, staff_channel) -> None:
     plan = result.effect_plan
     if result.status != game_expiration_workers.PURGED or plan is None:
         return
+    if plan.retained_channels:
+        await _warn_staff(
+            staff_channel, f'Game {plan.game_id} expired. {plan.retained_channels}',
+            game_id=plan.game_id,
+        )
     await _publish_broadcasts(plan, bot=bot, staff_channel=staff_channel)
     if not plan.public_message:
         return

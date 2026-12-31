@@ -200,6 +200,32 @@ class ManualPurgeClassificationTests(unittest.TestCase):
         self.assertEqual([row.channel_id for row in result.candidates], [900])
         self.assertEqual(result.candidates[0].kind, workers.ORPHAN_TARGET)
 
+    def test_retained_season_channel_excluded_and_stale_preview_rejected(self):
+        candidate = self.build(workers.ORPHAN, (snapshot(),), ()).candidates[0]
+        deletion = workers.game_deletion_workers
+        game = SimpleNamespace(
+            is_season_game=lambda: True, game_chan=777,
+            gamesides=(SimpleNamespace(team_chan=900, team_chan_external_server=10),),
+        )
+        audit = deletion.pending_channel_audit(game, 11)
+        query = mock.MagicMock()
+        query.where.return_value.iterator.return_value = [
+            SimpleNamespace(message=f'__77__ - Purged. {audit}')
+        ]
+        with mock.patch.object(workers.settings, 'owner_id', 1), mock.patch.object(
+            workers, 'load_channel_references', return_value=(),
+        ), mock.patch.object(deletion.models, 'db', Database()), mock.patch.object(
+            deletion.models.GameLog, 'select', return_value=query,
+        ):
+            self.assertEqual(deletion.protected_retained_channels(10), {900})
+            self.assertEqual(deletion.protected_retained_channels(11), {777})
+            result = workers.load_manual_purge_preview(request(workers.ORPHAN))
+            self.assertFalse(result.candidates)
+            self.assertIn('protected retained', result.exclusions[0])
+            self.assertFalse(workers.authorize_manual_purge_candidate(
+                workers.ManualPurgeAuthorizationRequest(10, 1, candidate, NOW)
+            ))
+
     def test_missing_mode_returns_only_absent_local_references(self):
         result = self.build(
             workers.MISSING,

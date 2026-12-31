@@ -329,6 +329,21 @@ class ExpiredGameWorkerTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ExpiredGameServiceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_empty_expiration_preserves_and_reports_channel_references(self):
+        game = SimpleNamespace(
+            id=77, capacity=lambda: (0, 2), game_chan=800,
+            gamesides=(SimpleNamespace(team_chan=900, team_chan_external_server=11),),
+        )
+        plan, audit = workers._build_effect_plan(game, purge_request())
+        self.assertIn('10/800', audit)
+        self.assertIn('11/900', audit)
+        self.assertIn('review manually', audit)
+        staff = SimpleNamespace(send=mock.AsyncMock())
+        result = workers.ExpiredGamePurgeResult(77, workers.PURGED, plan)
+        await service.publish_purge_result(result, bot=None, guild=None, staff_channel=staff)
+        self.assertIn('11/900', staff.send.await_args.args[0])
+        self.assertEqual(plan.public_message, '')
+
     async def test_publication_failure_warns_staff_and_continues(self):
         broadcast_message = SimpleNamespace(
             content='Join game 77',

@@ -30,8 +30,10 @@ class GameExtensionWorkerTests(unittest.TestCase):
             expiration=expiration,
         )
 
-        def save():
+        def save(*, only):
+            self.assertEqual(only, [game_workers.models.Game.expiration])
             state['expiration'] = game.expiration
+            return 1
 
         def write_log(**kwargs):
             state['logs'].append(kwargs)
@@ -42,7 +44,7 @@ class GameExtensionWorkerTests(unittest.TestCase):
         patches = (
             mock.patch.object(game_workers.models, 'db', database),
             mock.patch.object(
-                game_workers.models.Game, 'get_by_id', return_value=game
+                game_workers.models.Game, 'select'
             ),
             mock.patch.object(
                 game_workers.models.GameLog,
@@ -50,7 +52,8 @@ class GameExtensionWorkerTests(unittest.TestCase):
                 side_effect=write_log,
             ),
         )
-        with patches[0], patches[1], patches[2]:
+        with patches[0], patches[1] as select, patches[2]:
+            select.return_value.where.return_value.for_update.return_value.get.return_value = game
             if log_effect:
                 with self.assertRaises(type(log_effect)):
                     game_workers.extend_pending_game(
@@ -98,6 +101,25 @@ class GameExtensionWorkerTests(unittest.TestCase):
         self.assertEqual(database.rollbacks, 1)
         self.assertEqual(database.connection_closed, 1)
 
+    def test_expiration_wins_or_update_misses_never_logs_success(self):
+        for missing in (True, False):
+            database = FakeDatabase({})
+            with mock.patch.object(game_workers.models, 'db', database), mock.patch.object(
+                game_workers.models.Game, 'select',
+            ) as select, mock.patch.object(game_workers.models.GameLog, 'write') as log:
+                get = select.return_value.where.return_value.for_update.return_value.get
+                if missing:
+                    get.side_effect = peewee.DoesNotExist()
+                else:
+                    get.return_value = SimpleNamespace(
+                        id=42, guild_id=300, is_pending=True, expiration=datetime.datetime.now(),
+                        save=mock.Mock(return_value=0),
+                    )
+                with self.assertRaises(game_workers.GameExtensionValidationError):
+                    game_workers.extend_pending_game(42, 300, 'Staff')
+                log.assert_not_called()
+                self.assertEqual(database.rollbacks, 1)
+
     def test_worker_revalidates_pending_and_same_guild_state(self):
         now = datetime.datetime(2026, 7, 29, 12)
         for guild_id, is_pending, expected in (
@@ -117,12 +139,12 @@ class GameExtensionWorkerTests(unittest.TestCase):
                     game_workers.models, 'db', database
                 ), mock.patch.object(
                     game_workers.models.Game,
-                    'get_by_id',
-                    return_value=game,
-                ), mock.patch.object(
+                    'select',
+                ) as select, mock.patch.object(
                     game_workers.models.GameLog,
                     'write',
                 ) as write_log:
+                    select.return_value.where.return_value.for_update.return_value.get.return_value = game
                     with self.assertRaisesRegex(
                         game_workers.GameExtensionValidationError,
                         expected,
@@ -252,6 +274,8 @@ class GameExtensionCommandTests(unittest.IsolatedAsyncioTestCase):
             )
             while not started.is_set():
                 await asyncio.sleep(0.005)
+            coordinator = game_workers.game_open_workers.pending_game_coordinator
+            self.assertEqual(coordinator.active_count, 1)
             await asyncio.wait_for(asyncio.sleep(0.01), timeout=0.2)
             release.set()
             await asyncio.sleep(0.05)

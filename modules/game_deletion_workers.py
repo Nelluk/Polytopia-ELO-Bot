@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import datetime
 import functools
+import re
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
@@ -95,6 +96,7 @@ class DeletionEffectPlan:
     announcement: DeletionAnnouncementTarget | None = None
     channel_targets: tuple[DeletionChannelTarget, ...] = ()
     broadcast_targets: tuple[DeletionBroadcastTarget, ...] = ()
+    retained_channels: str = ''
 
 
 @dataclass(frozen=True)
@@ -252,9 +254,7 @@ def _should_skip_channel_deletion(game) -> bool:
     )
 
 
-def _channel_targets(game, guild_id: int) -> tuple[DeletionChannelTarget, ...]:
-    if _should_skip_channel_deletion(game):
-        return ()
+def _channel_references(game, guild_id: int) -> tuple[DeletionChannelTarget, ...]:
     targets = []
     for gameside in tuple(getattr(game, 'gamesides', ()) or ()):
         channel_id = getattr(gameside, 'team_chan', None)
@@ -273,6 +273,39 @@ def _channel_targets(game, guild_id: int) -> tuple[DeletionChannelTarget, ...]:
             channel_id=int(channel_id),
         ))
     return tuple(targets)
+
+
+# Persisted in protected GameLog rows. The orphan purge reads this suffix
+# after the original Game and GameSide rows no longer exist.
+_PROTECTED_CHANNEL_MARKER = 'Retained channels (protected, preserve, server/channel): '
+
+
+def protected_retained_channels(guild_id: int) -> set[int]:
+    """Include external side channels recorded in the source server's log."""
+    with models.db.connection_context():
+        rows = models.GameLog.select(models.GameLog.message).where(
+            models.GameLog.is_protected
+            & models.GameLog.message.contains(_PROTECTED_CHANNEL_MARKER)
+        )
+        return {
+            int(channel)
+            for row in rows.iterator()
+            for server, channel in re.findall(
+                r'(\d+)/(\d+)', row.message.partition(_PROTECTED_CHANNEL_MARKER)[2]
+            )
+            if int(server) == guild_id
+        }
+
+
+def pending_channel_audit(game, guild_id: int) -> str:
+    """Preserve even exempt channels without scheduling any Discord deletion."""
+    targets = _channel_references(game, guild_id)
+    if not targets:
+        return ''
+    references = ', '.join(f'{t.guild_id}/{t.channel_id}' for t in targets)
+    if _should_skip_channel_deletion(game):
+        return f'{_PROTECTED_CHANNEL_MARKER}{references}.'
+    return f'Retained channels (review manually, server/channel): {references}.'
 
 
 def build_effect_plan(
@@ -329,9 +362,10 @@ def build_effect_plan(
         pending_filled=(filled_str if state == PENDING else None),
         announcement=announcement,
         channel_targets=(
-            _channel_targets(game, guild_id)
-            if state != PENDING else ()
+            _channel_references(game, guild_id)
+            if state != PENDING and not _should_skip_channel_deletion(game) else ()
         ),
+        retained_channels=pending_channel_audit(game, guild_id) if state == PENDING else '',
         broadcast_targets=(
             freeze_broadcast_targets(game)
             if state == PENDING else ()
@@ -388,6 +422,11 @@ def delete_pending_game(request: DeletionRequest) -> PendingDeletionResult:
                     'pending game.'
                 ),
             )
+            if plan.retained_channels:
+                models.GameLog.write(
+                    game_id=game.id, guild_id=request.guild_id,
+                    message=plan.retained_channels, is_protected=True,
+                )
             delete_pending_records(game)
             return PendingDeletionResult(
                 game_id=plan.game_id,

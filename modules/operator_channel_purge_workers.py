@@ -12,7 +12,7 @@ import json
 import peewee
 
 import settings
-from modules import models
+from modules import game_deletion_workers, models
 
 
 STALE = 'stale'
@@ -347,6 +347,7 @@ def _candidate(
 def build_manual_purge_preview(
     request: ManualPurgePreviewRequest,
     references: tuple[ChannelReference, ...],
+    retained: frozenset[int] = frozenset(),
 ) -> ManualPurgePreview:
     """Classify a frozen Discord inventory against frozen database refs."""
 
@@ -382,6 +383,9 @@ def build_manual_purge_preview(
             if refs:
                 continue
             if channel.category_id not in configured:
+                continue
+            if channel.channel_id in retained:
+                exclusions.append(f'`{channel.channel_id}`: protected retained game channel')
                 continue
             reason = protected(channel)
             if reason:
@@ -488,7 +492,11 @@ def load_manual_purge_preview(request):
         int(request.guild_id),
         as_of=request.as_of,
     )
-    return build_manual_purge_preview(request, references)
+    retained = (
+        frozenset(game_deletion_workers.protected_retained_channels(request.guild_id))
+        if request.mode == ORPHAN else frozenset()
+    )
+    return build_manual_purge_preview(request, references, retained)
 
 
 def authorize_manual_purge_candidate(
@@ -507,7 +515,9 @@ def authorize_manual_purge_candidate(
         if int(row.channel_id) == int(candidate.channel_id)
     )
     if candidate.kind == ORPHAN_TARGET:
-        return not references
+        return not references and candidate.channel_id not in (
+            game_deletion_workers.protected_retained_channels(request.guild_id)
+        )
     if len(references) != 1:
         return False
     reference = references[0]

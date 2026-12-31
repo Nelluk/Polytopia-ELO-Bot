@@ -12,7 +12,7 @@ from dataclasses import dataclass
 import discord
 import peewee
 
-from modules import exceptions, game_result_publication_workers, models, utilities
+from modules import exceptions, game_open_workers, game_result_publication_workers, models, utilities
 
 
 @dataclass(frozen=True)
@@ -3145,7 +3145,12 @@ def extend_pending_game(
     with models.db.connection_context():
         with models.db.atomic():
             try:
-                game = models.Game.get_by_id(game_id)
+                game = (
+                    models.Game.select()
+                    .where(models.Game.id == game_id)
+                    .for_update()
+                    .get()
+                )
             except peewee.DoesNotExist as exc:
                 raise GameExtensionValidationError(
                     f'Game with ID {game_id} cannot be found.'
@@ -3167,7 +3172,10 @@ def extend_pending_game(
             else:
                 new_expiration = old_expiration + datetime.timedelta(hours=24)
             game.expiration = new_expiration
-            game.save()
+            if game.save(only=[models.Game.expiration]) != 1:
+                raise GameExtensionValidationError(
+                    f'Game {game.id} could not be extended. Refresh the game and try again.'
+                )
             models.GameLog.write(
                 game_id=game.id,
                 guild_id=guild_id,
@@ -3188,16 +3196,11 @@ async def run_pending_game_extension(
     guild_id: int,
     requester_description: str,
 ) -> GameExtensionResult:
-    """Submit one extension to the bounded ordinary-game executor."""
+    """Order extensions with expiration, start and pending deletion."""
 
-    loop = asyncio.get_running_loop()
-    call = functools.partial(
-        extend_pending_game,
-        game_id,
-        guild_id,
-        requester_description,
+    return await game_open_workers.pending_game_coordinator.run_worker(
+        extend_pending_game, game_id, guild_id, requester_description,
     )
-    return await loop.run_in_executor(_game_write_executor, call)
 
 
 def unstart_game(
