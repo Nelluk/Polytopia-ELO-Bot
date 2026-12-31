@@ -216,7 +216,9 @@ def _season_rows(guild_id: int, first_season: int, last_season: int) -> list[dic
 
 
 def _player_price(seasons: dict, latest: int, explicit: bool, leadership: bool):
-    """Return (price, {game tier: [wins, losses]}), or None if no games.
+    """Return (price, {game tier: [wins, losses]}, ending season), or None.
+
+    None means the player has no games in the window.
 
     The price matches ``/league roster price``; the record covers the same
     games, split by the tier each was played in.
@@ -233,13 +235,9 @@ def _player_price(seasons: dict, latest: int, explicit: bool, leadership: bool):
     by_tier: dict = {}
     for season in range(ending - 2, ending + 1):
         rows = seasons.get(season, ())
-        # The tier played more than once, otherwise the lowest one played.
-        tiered = [row for row in rows if row['tier'] is not None]
-        repeated = [row for row in tiered if row['assigned'] > 1]
-        if repeated:
-            tier = max(repeated, key=lambda r: (r['assigned'], r['tier']))['tier']
-        else:
-            tier = max((row['tier'] for row in tiered), default=None)
+        tier = models.trade_price_tier(
+            (row['tier'], row['assigned']) for row in rows
+        )
         games = sum(int(row['games'] or 0) for row in rows)
         if tier and games:
             wins = sum(int(row['wins'] or 0) for row in rows)
@@ -253,7 +251,7 @@ def _player_price(seasons: dict, latest: int, explicit: bool, leadership: bool):
             record.append((None, 0, 0))
     if not any(games for _, games, _ in record):
         return None
-    return utilities.trade_price_formula(record, leadership), by_tier
+    return utilities.trade_price_formula(record, leadership), by_tier, ending
 
 
 def _fat_prices(guild_id: int, season: int | None, members: dict):
@@ -307,7 +305,7 @@ def _fat_prices(guild_id: int, season: int | None, members: dict):
         )
         if priced_record is None:
             continue
-        price, by_tier = priced_record
+        price, by_tier, ending = priced_record
         active_team = not (player['is_hidden'] or player['is_archived'])
         priced.append({
             'name': str(player['name'] or discord_id),
@@ -317,6 +315,11 @@ def _fat_prices(guild_id: int, season: int | None, members: dict):
             'house_emoji': (player['house_emoji'] or '') if active_team else '',
             'price': price,
             'record': by_tier,
+            # Set only when an open game moved this player's window back.
+            'window': (
+                f'S{ending - 2}-{ending}'
+                if season is None and ending != latest else None
+            ),
         })
     if not priced:
         raise ReportError('No players have games in that three-season window.')
@@ -369,19 +372,19 @@ def fat_player_entries(
         _entry(
             rank, p['team_emoji'],
             f'{p["name"]} ({_house_label(p["house"])})',
-            f'FAT {p["price"]}',
+            f'FAT {p["price"]}' + (f' ({p["window"]})' if p.get('window') else ''),
             *([', '.join(_record_lines(p['record'], per_line=7))] if records else []),
         )
         for rank, p in enumerate(players, 1)
     ]
 
 
-def _fat_totals(players: list[dict], key) -> list[tuple]:
-    """(key, total, player count, summed record) for House-team players."""
+def _fat_totals(players: list[dict], key, group: str) -> list[tuple]:
+    """(key, total, player count, summed record) for players with a ``group``."""
 
     totals: dict = {}
     for p in players:
-        if p['team'] and p['house']:
+        if p[group]:
             entry = totals.setdefault(key(p), [0, 0, {}])
             entry[0] += p['price']
             entry[1] += 1
@@ -390,7 +393,7 @@ def _fat_totals(players: list[dict], key) -> list[tuple]:
                 record[0] += wins
                 record[1] += losses
     if not totals:
-        raise ReportError('No priced players are on a House team.')
+        raise ReportError(f'No priced players are in a {group}.')
     return sorted(
         ((name, *entry) for name, entry in totals.items()),
         key=lambda row: (-row[1], row[0]),
@@ -400,7 +403,9 @@ def _fat_totals(players: list[dict], key) -> list[tuple]:
 def fat_house_entries(
     players: list[dict], records: bool = False
 ) -> list[tuple[str, str]]:
-    rows = _fat_totals(players, lambda p: (p['house'], p['house_emoji']))
+    rows = _fat_totals(
+        players, lambda p: (p['house'], p['house_emoji']), 'house'
+    )
     return [
         _entry(
             rank, emoji, house, *_total_details(total, count),
@@ -414,7 +419,7 @@ def fat_team_entries(
     players: list[dict], records: bool = False
 ) -> list[tuple[str, str]]:
     rows = _fat_totals(
-        players, lambda p: (p['team'], p['house'], p['team_emoji'])
+        players, lambda p: (p['team'], p['house'], p['team_emoji']), 'team'
     )
     return [
         _entry(
@@ -492,9 +497,12 @@ async def fat_report(
     members = member_adjustments(guild)
     latest, players = await asyncio.to_thread(_fat_prices, guild.id, season, members)
     entries = build(players, default_records if records is None else records)
-    title = (
-        f'**{heading} (Seasons {latest - 2}-{latest})**\n{len(entries)} {unit}'
-    )
+    title = f'**{heading} (Seasons {latest - 2}-{latest})**\n{len(entries)} {unit}'
+    if any(p['window'] for p in players):
+        title += (
+            f'\nPlayers with an open S{latest} game are priced on '
+            f'S{latest - 3}-{latest - 1}'
+        )
     return title, entries
 
 

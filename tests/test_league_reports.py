@@ -2,6 +2,8 @@
 
 import unittest
 
+import peewee
+
 from tests.test_newgame_worker import import_offline_runtime
 
 reports = import_offline_runtime('modules.league_reports')
@@ -39,13 +41,63 @@ class FatPriceTests(unittest.TestCase):
             reports._player_price(seasons, 23, True, False),
         )
 
+    def test_tier_rule_for_several_games_in_two_tiers(self):
+        tier = reports.models.trade_price_tier
+        for pairs, expected in (
+            ([(1, 3), (2, 2)], 1),  # most played
+            ([(2, 2), (1, 3)], 1),  # in any order
+            ([(1, 2), (2, 2)], 2),  # tie: the lower tier
+            ([(2, 2), (1, 2)], 2),
+            ([(1, 2), (3, 1)], 1),  # a single game does not count
+            ([(1, 1), (3, 1)], 3),
+            ([(None, 0), (2, 1)], 2),
+            ([], None),
+        ):
+            self.assertEqual(tier(pairs), expected, pairs)
+
+    def test_roster_price_and_leaderboard_pick_the_same_tier(self):
+        models = reports.models
+        db = peewee.SqliteDatabase(':memory:')
+        tables = [models.Game, models.GameSide, models.Lineup, models.Player]
+        with db.bind_ctx(tables, bind_refs=False, bind_backrefs=False):
+            for statement in (
+                'CREATE TABLE game (id INTEGER PRIMARY KEY, '
+                'league_season INTEGER, league_tier INTEGER)',
+                'CREATE TABLE gameside (id INTEGER PRIMARY KEY, game_id INTEGER)',
+                'CREATE TABLE lineup (id INTEGER PRIMARY KEY, game_id INTEGER, '
+                'gameside_id INTEGER, player_id INTEGER)',
+                'CREATE TABLE player (id INTEGER PRIMARY KEY)',
+            ):
+                db.execute_sql(statement)
+            db.execute_sql('INSERT INTO player VALUES (1)')
+            # Two games in tier 1, three in tier 2.
+            for number, tier in enumerate((1, 1, 2, 2, 2), 1):
+                db.execute_sql(f'INSERT INTO game VALUES ({number}, 23, {tier})')
+                db.execute_sql(f'INSERT INTO gameside VALUES ({number}, {number})')
+                db.execute_sql(
+                    f'INSERT INTO lineup VALUES ({number}, {number}, {number}, 1)'
+                )
+            roster = models.Player(id=1).polychamps_season_tier(23)
+        _, by_tier, _ = reports._player_price(
+            {23: [_row(1, 2, 2), _row(2, 3, 0)]}, 23, True, False
+        )
+        self.assertEqual(roster, 2)
+        self.assertEqual(set(by_tier), {1, 2})  # the record keeps both
+
+    def test_rows_say_when_an_open_game_moved_the_window(self):
+        player = {
+            'name': 'a', 'team': None, 'house': None, 'price': 7,
+            'team_emoji': '', 'record': {}, 'window': 'S20-22',
+        }
+        self.assertIn('FAT 7 (S20-22)', reports.fat_player_entries([player])[0][1])
+
     def test_record_adds_up_each_tier_across_seasons(self):
         seasons = {
             21: [_row(1, 7, 5)],
             22: [_row(2, 4, 3)],
             23: [_row(1, 5, 4)],
         }
-        _, by_tier = reports._player_price(seasons, 23, False, False)
+        _, by_tier, _ = reports._player_price(seasons, 23, False, False)
         self.assertEqual(by_tier, {1: [9, 3], 2: [3, 1]})
 
     def test_no_games_in_window_is_unpriced(self):
@@ -62,6 +114,7 @@ class FatPriceTests(unittest.TestCase):
 
         players = [
             player('c', None, None, 99),
+            player('d', 'Solo', None, 20),
             player('b', 'Big', 'H', 30),
             player('a', 'Small', 'H', 10),
         ]
@@ -72,7 +125,7 @@ class FatPriceTests(unittest.TestCase):
         )
         teams = reports.fat_team_entries(players)
         self.assertEqual([name.split('. ')[1] for name, _ in teams],
-                         ['Big (House H)', 'Small (House H)'])
+                         ['Big (House H)', 'Solo (No House)', 'Small (House H)'])
         ((house, value),) = reports.fat_house_entries(players, True)
         self.assertIn('H', house)
         self.assertIn('FAT 40', value)

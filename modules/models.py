@@ -70,6 +70,21 @@ def moonrise_or_air_date_range(version: str = None):
         return air
 
 
+def trade_price_tier(tier_games):
+    """The tier that a season is priced at, or None.
+
+    ``tier_games`` is (tier, games) pairs. The tier with the most games wins,
+    among tiers with more than one game, with ties going to the lower tier (the
+    higher number). If no tier has more than one game, it is the lowest tier.
+    """
+
+    played = [(games, tier) for tier, games in tier_games if tier is not None]
+    repeated = [entry for entry in played if entry[0] > 1]
+    if repeated:
+        return max(repeated)[1]
+    return max((tier for _, tier in played), default=None)
+
+
 def string_to_user_id(input):
     # copied from Utilities - probably a better way to structure this but currently importing utilities creates circular import
 
@@ -1047,7 +1062,7 @@ class Player(BaseModel):
         return query.tuples()[0]  ## (wins: int, losses: int)
 
     def polychamps_season_tier(self, league_season: int):
-        # Returns a player's tier for the season, if they've played exactly 1 game in 2 different tiers the bottom tier is returned
+        # Returns a player's tier for the season, see utilities.trade_price_tier
         query = (Game
                 .select(Game.league_tier, fn.COUNT(Game.league_tier).alias('tier_count'))
                 .join(GameSide, on=(Game.id == GameSide.game))
@@ -1060,15 +1075,7 @@ class Player(BaseModel):
                 .group_by(Game.league_tier)
             )
 
-        tiers_played = []
-        for t in query:
-            if t.tier_count > 1:
-                return t.league_tier
-            tiers_played.append(t.league_tier)
-
-        if tiers_played:
-            return max(tiers_played)
-        return None
+        return trade_price_tier((t.league_tier, t.tier_count) for t in query)
 
     def leaderboard_rank(self, date_cutoff):
         # TODO: This could be replaced with Postgresql Window functions to have the DB calculate the rank.
