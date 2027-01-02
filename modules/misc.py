@@ -121,7 +121,11 @@ class misc(commands.Cog):
                     channel = guild.get_channel(1326593750973153370)  # tribe-points
                     for fetch_mode in modes_to_fetch:
                         points_message = await channel.fetch_message(mode_message_ids[fetch_mode])
-                        await ctx.send(points_message.content)
+                        await utilities.buffered_send(
+                            ctx,
+                            points_message.content,
+                            allowed_mentions=discord.AllowedMentions.none(),
+                        )
                 except discord.NotFound:
                     logger.warning(f'NotFound in tribepoints')
                     return await ctx.send(f'*Warning!* Could not find message/channel')

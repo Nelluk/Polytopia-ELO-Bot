@@ -24,9 +24,11 @@ class _FakeCtx:
         self.prefix = '$'
         self.invoked_with = 'tp'
         self.sent = []
+        self.allowed_mentions = []
 
-    async def send(self, content):
+    async def send(self, content, allowed_mentions=None):
         self.sent.append(content)
+        self.allowed_mentions.append(allowed_mentions)
 
 
 class TribepointsTests(unittest.IsolatedAsyncioTestCase):
@@ -50,7 +52,12 @@ class TribepointsTests(unittest.IsolatedAsyncioTestCase):
             await cog.tribepoints.callback(cog, ctx, 'all')
 
         self.assertEqual(channel.fetched, [1326600885937377444, 1326600895525290134])
-        self.assertEqual(ctx.sent, ['Archi 2v2\n<emoji>', 'Archi 3v3\n<emoji>'])
+        self.assertEqual(
+            [m.strip() for m in ctx.sent],
+            ['Archi 2v2\n<emoji>', 'Archi 3v3\n<emoji>'],
+        )
+        for mention_policy in ctx.allowed_mentions:
+            self.assertIsNotNone(mention_policy)
 
     async def test_tp_all_with_specific_mode_in_either_order(self):
         messages = {
@@ -63,7 +70,27 @@ class TribepointsTests(unittest.IsolatedAsyncioTestCase):
             ctx = _FakeCtx()
             with mock.patch.dict(misc.settings.server_ids, {'polychampions': 1}):
                 await cog.tribepoints.callback(cog, ctx, *args)
-            self.assertEqual(ctx.sent, ['Dry 2v2\n<emoji>'])
+            self.assertEqual([m.strip() for m in ctx.sent], ['Dry 2v2\n<emoji>'])
+            self.assertEqual(len(ctx.allowed_mentions), 1)
+            self.assertIsNotNone(ctx.allowed_mentions[0])
+
+    async def test_tp_all_splits_long_messages_and_disables_mentions(self):
+        long_lines = [f'Map {i} 2v2 <:tribe:{100000 + i}>' for i in range(120)]
+        long_content = '\n'.join(long_lines)
+        self.assertGreater(len(long_content), 2000)
+        messages = {
+            1326600885937377444: long_content,
+        }
+        cog, _ = self._make_cog(messages)
+        ctx = _FakeCtx()
+
+        with mock.patch.dict(misc.settings.server_ids, {'polychampions': 1}):
+            await cog.tribepoints.callback(cog, ctx, 'all', '2v2')
+
+        self.assertGreater(len(ctx.sent), 1)
+        self.assertTrue(all(len(chunk) <= 2000 for chunk in ctx.sent))
+        self.assertEqual('\n'.join(chunk.strip() for chunk in ctx.sent), long_content)
+        self.assertTrue(all(m is not None for m in ctx.allowed_mentions))
 
     async def test_tp_all_rejects_invalid_mode(self):
         cog, channel = self._make_cog({})
