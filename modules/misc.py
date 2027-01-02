@@ -83,18 +83,57 @@ class misc(commands.Cog):
         embed.set_footer(text='Developer: Nelluk')
         await ctx.send(embed=embed)
 
-    @commands.command(usage='map mode', aliases=['tp'])
+    @commands.command(usage='map mode | all [mode]', aliases=['tp'])
     async def tribepoints(self, ctx, map: str = None, mode: str = None):
         """ Display the tribe points list
 
          **Examples**
         `[p]tribepoints archi 2v2`
+        `[p]tribepoints all`
+        `[p]tribepoints all 2v2`
         """
-        if not mode:
+        mode_message_ids = {
+            '2v2': 1326600885937377444,
+            '3v3': 1326600895525290134,
+        }
+
+        if not map:
+            return await ctx.send(f'Map or mode not provided. *Example:* `{ctx.prefix}{ctx.invoked_with} archi 2v2`')
+
+        is_all = map.lower() == 'all' or (mode is not None and mode.lower() == 'all')
+        if is_all:
+            selected_mode = None
+            if mode is not None and mode.lower() != 'all':
+                selected_mode = mode.lower()
+            elif map.lower() != 'all':
+                selected_mode = map.lower()
+            if selected_mode is not None and selected_mode not in mode_message_ids:
+                return await ctx.send(f'Invalid mode passed. *Example:* `{ctx.prefix}{ctx.invoked_with} all 2v2`')
+            modes_to_fetch = [selected_mode] if selected_mode else list(mode_message_ids)
+        elif not mode:
             return await ctx.send(f'Map or mode not provided. *Example:* `{ctx.prefix}{ctx.invoked_with} archi 2v2`')
 
         guild = self.bot.get_guild(settings.server_ids['polychampions'])
         if guild:
+            if is_all:
+                try:
+                    # TODO: save the points list in the database
+                    channel = guild.get_channel(1326593750973153370)  # tribe-points
+                    for fetch_mode in modes_to_fetch:
+                        points_message = await channel.fetch_message(mode_message_ids[fetch_mode])
+                        await utilities.buffered_send(
+                            ctx,
+                            points_message.content,
+                            allowed_mentions=discord.AllowedMentions.none(),
+                        )
+                except discord.NotFound:
+                    logger.warning(f'NotFound in tribepoints')
+                    return await ctx.send(f'*Warning!* Could not find message/channel')
+                except discord.DiscordException as e:
+                    logger.warning(f'Exception in tribepoints')
+                    return await ctx.send(f'Error loading message/channel: {e}')
+                return
+
             mode = mode.lower()
             if utilities.get_map_type(mode) and not utilities.get_map_type(map.lower()):
                 map, mode = mode, map.lower()
@@ -102,16 +141,14 @@ class misc(commands.Cog):
             if not map:
                 return await ctx.send(f'Invalid map passed. *Example:* `{ctx.prefix}{ctx.invoked_with} archi 2v2`')
 
-            aliases = {'Archipelago': 'Archi', 'Dryland': 'Dry'}  
+            aliases = {'Archipelago': 'Archi', 'Dryland': 'Dry'}
             map = aliases.get(map, map)
 
             try:
                 # TODO: save the points list in the database
-                channel = guild.get_channel(1326593750973153370)  # tribe-points   
-                if mode == '2v2':
-                    points_message = await channel.fetch_message(1326600885937377444)
-                elif mode == '3v3':
-                    points_message = await channel.fetch_message(1326600895525290134)
+                channel = guild.get_channel(1326593750973153370)  # tribe-points
+                if mode in mode_message_ids:
+                    points_message = await channel.fetch_message(mode_message_ids[mode])
                 else:
                     return await ctx.send(f'Invalid mode passed. *Example:* `{ctx.prefix}{ctx.invoked_with} archi 2v2`')
             except discord.NotFound:
@@ -133,7 +170,7 @@ class misc(commands.Cog):
                     points_list += f'{line}\n'
                 elif len(line) != 0:
                     break
-                
+
             await ctx.send(points_list)
 
     @commands.command(usage=None)
